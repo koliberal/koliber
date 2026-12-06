@@ -1,0 +1,240 @@
+package pdfread
+
+import (
+	"strings"
+	"testing"
+)
+
+// A synthetic collection of poems: each title in capitals, centred at the
+// head of its page in the text's own face, the stanzas flush left with a
+// line of space between them.
+
+func (p *page) poem(title string, stanzas ...[]string) *page {
+	w := float64(len([]rune(title))) * advance
+	p.lines = append(p.lines, textLine((left+right)/2-w/2, p.y, 10, "Garamond", title))
+	p.y += pitch * 3
+	p.stanzas(stanzas...)
+	return p
+}
+
+func (p *page) stanzas(stanzas ...[]string) *page {
+	for i, st := range stanzas {
+		if i > 0 {
+			p.y += pitch
+		}
+		for _, l := range st {
+			p.lines = append(p.lines, textLine(left, p.y, 10, "Garamond", l))
+			p.y += pitch
+		}
+	}
+	return p
+}
+
+// preface is a page of justified prose under a centred title, so the book
+// has a measure its verse stops short of.
+func preface(num int, title string, sentences ...string) *page {
+	p := newPage(num)
+	w := float64(len([]rune(title))) * advance
+	p.lines = append(p.lines, textLine((left+right)/2-w/2, p.y, 10, "Garamond", title))
+	p.y += pitch * 3
+	for _, s := range sentences {
+		p.run(false, s)
+	}
+	return p
+}
+
+var prefaceSq = []string{
+	"Ky vëllim mbledh poezitë që kam shkruar gjatë viteve të fundit, në",
+	"qytete të ndryshme, por që nuk i kisha mbledhur kurrë në një libër",
+	"më parë. Disa janë shkruar në rini, kur ende nuk dija ç’do të thoshte",
+	"të botoje, të tjera vetëm pak muaj para se ky libër të dilte. Nuk u",
+	"kam vënë datë, por i kam renditur në cikle që lidhen me vendet ku u",
+	"shkruan. Lexuesi i kujdesshëm do t’i dallojë këto vende nga drita dhe",
+	"nga era që kalon nëpër vargje. Për mua ky është një libër i dashur,",
+	"sepse aty janë të gjitha qytetet ku kam jetuar, dhe përkthimi e çon",
+	"atë te lexues që nuk e flasin shqipen, të cilët deri tani e kanë",
+	"lexuar vetëm në faqet e ndonjë reviste a antologjie të huaj.",
+	"Falënderoj përkthyesin dhe botuesin për durimin dhe kujdesin e tyre.",
+	"Ua kushtoj këto faqe atyre që lexojnë poezi në heshtje, natën vonë.",
+}
+
+func TestVerseKeepsItsLinesAndTitlesStandApart(t *testing.T) {
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	p2 := newPage(2).poem("TË KAM PRITUR",
+		[]string{"Të kam pritur", "edhe sot", "në stacionin e vjetër"},
+		[]string{"Nëpër pasthirrmat e mia", "si shtegtime të lodhura shpendësh", "diçka ka humbur"})
+	p3 := newPage(3).poem("SA SHPEJT",
+		[]string{"Sa shpejt u tret veli i kaltër", "në kohën që na shtang", "në skelete nusesh"},
+		[]string{"dhe pastaj heshtja", "si një dimër i gjatë", "në sytë e tu"})
+	b := analyse(book(p1, p2, p3), Hints{}, Options{})
+	want := "h1 p h1 verse verse h1 verse verse"
+	if got := kinds(b); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if got := b.Blocks[3].Text(); got != "Të kam pritur / edhe sot / në stacionin e vjetër" {
+		t.Errorf("first stanza = %q", got)
+	}
+	if !b.Blocks[2].Poem || b.Blocks[0].Poem {
+		t.Errorf("poem flags: preface %v, poem %v", b.Blocks[0].Poem, b.Blocks[2].Poem)
+	}
+	if !strings.HasSuffix(b.Blocks[1].Text(), "natën vonë.") {
+		t.Errorf("the preface is one paragraph of prose, got %q", b.Blocks[1].Text())
+	}
+}
+
+func TestTurnedOverLineGoesBackOnItsLine(t *testing.T) {
+	// Prose on a page of each hand, so both have a measure.
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	p2 := filler(newPage(2), 6)
+	p3 := newPage(3).poem("MËSUESI",
+		[]string{"Mësuesi i fshatit dinte shumë këngë", "njihte çdo shteg"})
+	// A line too long for the measure, its last words set flush right on a
+	// line of their own.
+	long := textLine(left, p3.y, 10, "Garamond", "dhe rrallë i linin të zbrisnin në qytet, natyrisht nën")
+	stretch(long, right)
+	p3.line(long)
+	turned := "shoqërinë e"
+	p3.line(textLine(right-float64(len([]rune(turned)))*advance, p3.y, 10, "Garamond", turned))
+	p3.stanzas([]string{"rojës dhe vetëm për pak orë", "sa për të blerë kripë dhe vaj"})
+	b := analyse(book(p1, p2, p3), Hints{}, Options{})
+	for _, bl := range b.Blocks {
+		if bl.Kind != KindVerse {
+			continue
+		}
+		if len(bl.Lines) != 5 {
+			t.Fatalf("stanza has %d lines, want 5: %q", len(bl.Lines), bl.Text())
+		}
+		if got := runsText(bl.Lines[2]); got != "dhe rrallë i linin të zbrisnin në qytet, natyrisht nën shoqërinë e" {
+			t.Fatalf("turned line = %q", got)
+		}
+		return
+	}
+	t.Fatalf("no verse read: %s", kinds(b))
+}
+
+func TestParallelTextPairsEachPoemWithItsTranslation(t *testing.T) {
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	// English on the left-hand pages, Albanian on the right; the second poem
+	// runs over a page in both languages.
+	p2 := newPage(2).poem("I HAVE LOOKED FOR YOU",
+		[]string{"I have looked for you", "even there", "where I hardly believed you were"})
+	p3 := newPage(3).poem("TË KAM PRITUR",
+		[]string{"Të kam pritur", "edhe sot", "në stacionin e vjetër"})
+	p4 := newPage(4).poem("THE WRECKED SHIPS",
+		[]string{"The wrecked ships", "are more interesting", "than the living ships at anchor."})
+	p5 := newPage(5).poem("ANIJET E MBYTURA",
+		[]string{"Anijet e mbytura", "janë më interesante", "se anijet sipër, nëpër limane."})
+	p6 := newPage(6).stanzas([]string{"Yet the wrecked ships are better", "than the ones we see", "and the ones we have"})
+	p7 := newPage(7).stanzas([]string{"Po anijet e mbytura janë më të mira", "se ato që duken", "dhe se ato që kemi"})
+	p8 := newPage(8).poem("HOW QUICKLY",
+		[]string{"How quickly the blue veil disappeared", "into the time that freezes us", "with the skeletons of brides"})
+	p9 := newPage(9).poem("SA SHPEJT",
+		[]string{"Sa shpejt u tret veli i kaltër", "në kohën që na shtang", "në skelete nusesh"})
+	b := analyse(book(p1, p2, p3, p4, p5, p6, p7, p8, p9), Hints{Languages: []string{"sq", "en"}}, Options{})
+
+	want := "h1 p h1 verse translation h1 verse verse translation h1 verse translation"
+	if got := kinds(b); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if b.Report.ParallelPages != 8 || len(b.Report.UnpairedPages) != 0 {
+		t.Errorf("parallel pages %d, unpaired %v", b.Report.ParallelPages, b.Report.UnpairedPages)
+	}
+	ships := b.Blocks[5]
+	if ships.Text() != "ANIJET E MBYTURA" || !ships.Poem {
+		t.Fatalf("second poem title = %q, poem %v", ships.Text(), ships.Poem)
+	}
+	tr := b.Blocks[8]
+	if tr.Lang != "en" || runsText(tr.Runs) != "THE WRECKED SHIPS" {
+		t.Fatalf("translation %q in %q", runsText(tr.Runs), tr.Lang)
+	}
+	if len(tr.Children) != 2 || tr.Children[1].Text() != "Yet the wrecked ships are better / than the ones we see / and the ones we have" {
+		t.Fatalf("translation text: %d blocks, last %q", len(tr.Children), tr.Children[len(tr.Children)-1].Text())
+	}
+}
+
+func facingPoems() *pdfDocument {
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	p2 := newPage(2).poem("I HAVE LOOKED FOR YOU", []string{"I have looked for you", "even there", "where I hardly believed you were"})
+	p3 := newPage(3).poem("TË KAM PRITUR", []string{"Të kam pritur", "edhe sot", "në stacionin e vjetër"})
+	p4 := newPage(4).poem("HOW QUICKLY", []string{"How quickly the blue veil disappeared", "into the time that freezes us", "with the skeletons of brides"})
+	p5 := newPage(5).poem("SA SHPEJT", []string{"Sa shpejt u tret veli i kaltër", "në kohën që na shtang", "në skelete nusesh"})
+	p6 := newPage(6).poem("THE WOMAN", []string{"This woman fearing fading", "like a beacon in a remote station", "makes up her face for the night"})
+	p7 := newPage(7).poem("GRUAJA", []string{"Kjo grua e trembur nga venitja", "si një fener i vjetër në një stacion", "lyen fytyrën për natën"})
+	return book(p1, p2, p3, p4, p5, p6, p7)
+}
+
+// Facing pages in two languages are recognised when the publisher named
+// only the book's own language, and when the language facing it is not the
+// first of the others named.
+func TestParallelTextIsFoundAmongTheBooksLanguages(t *testing.T) {
+	for _, langs := range [][]string{{"sq"}, {"sq", "it", "en"}} {
+		b := analyse(facingPoems(), Hints{Languages: langs}, Options{})
+		if got, want := kinds(b), "h1 p h1 verse translation h1 verse translation h1 verse translation"; got != want {
+			t.Fatalf("%v: got  %s\nwant %s", langs, got, want)
+		}
+		if b.Report.FacingLanguage != "en" {
+			t.Fatalf("%v: facing language = %q, want en", langs, b.Report.FacingLanguage)
+		}
+	}
+}
+
+// Prose that opens a page after the last poem is a text of its own, such as
+// a note on the author, not more of the poem.
+func TestProseAfterTheLastPoemStandsApart(t *testing.T) {
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	p2 := newPage(2).poem("TË KAM PRITUR", []string{"Të kam pritur", "edhe sot", "në stacionin e vjetër"})
+	p3 := newPage(3).poem("SA SHPEJT", []string{"Sa shpejt u tret veli i kaltër", "në kohën që na shtang", "në skelete nusesh"})
+	p4 := newPage(4)
+	for _, s := range prefaceSq[:8] {
+		p4.run(false, s)
+	}
+	b := analyse(book(p1, p2, p3, p4), Hints{Languages: []string{"sq"}}, Options{})
+	last := b.Blocks[len(b.Blocks)-1]
+	if last.Kind != KindParagraph || !last.StartsDivision {
+		t.Fatalf("last block %s starts a division: %v (%s)", last.Kind, last.StartsDivision, kinds(b))
+	}
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading && bl.Level == 1 && bl.Text() == "SA SHPEJT" && !bl.Poem {
+			t.Fatal("the last poem was read as a chapter")
+		}
+	}
+}
+
+func TestOneLanguageBookIsNotReadAsParallel(t *testing.T) {
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	p2 := newPage(2).poem("TË KAM PRITUR", []string{"Të kam pritur", "edhe sot", "në stacionin e vjetër"})
+	p3 := newPage(3).poem("SA SHPEJT", []string{"Sa shpejt u tret veli i kaltër", "në kohën që na shtang", "në skelete nusesh"})
+	p4 := newPage(4).poem("KËRKIM", []string{"Përsëri këto rrugë", "këto dritare të zbehta", "me perde që hapen pak"})
+	p5 := newPage(5).poem("GJENDJE", []string{"Edhe më ti do të kridhesh", "në fundin e etjes", "përtej çdo pritjeje"})
+	b := analyse(book(p1, p2, p3, p4, p5), Hints{Languages: []string{"sq", "en"}}, Options{})
+	if b.Report.ParallelPages != 0 {
+		t.Fatalf("%d pages read as parallel text", b.Report.ParallelPages)
+	}
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindTranslation || bl.Lang != "" {
+			t.Fatalf("block %s %q marked as a translation", bl.Kind, bl.Text())
+		}
+	}
+}
+
+func TestDetectLanguage(t *testing.T) {
+	langs := []string{"sq", "en"}
+	for _, c := range []struct{ text, want string }{
+		{"Të kam pritur edhe sot në stacionin e vjetër", "sq"},
+		{"I have looked for you even there where I hardly believed you were", "en"},
+		{"I PROBABLY DON’T MISS YOU", "en"},
+		{"KOPSHTI I TË TJERËVE", "sq"},
+		// "i" is Albanian and English alike, and nothing else here says
+		// which.
+		{"MBARIMI I NGJARJES", ""},
+		{"FRAGMENT", ""},
+		{"* * *", ""},
+	} {
+		if got := detectLanguage(c.text, langs); got != c.want {
+			t.Errorf("detectLanguage(%q) = %q, want %q", c.text, got, c.want)
+		}
+	}
+	if got := detectLanguage("the and of", []string{"sq"}); got != "" {
+		t.Errorf("one language to choose from must not choose, got %q", got)
+	}
+}

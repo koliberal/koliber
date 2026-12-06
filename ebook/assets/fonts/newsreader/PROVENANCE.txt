@@ -1,0 +1,19 @@
+Source: Newsreader by Production Type
+Repository: https://github.com/productiontype/Newsreader
+Source commit: cfcb4f7af0e52c25e8df2a2431814c8e5fe2e155
+License: SIL Open Font License 1.1 (see OFL.txt)
+
+koliber embeds only these static TrueType cuts:
+
+- Newsreader16pt-Regular.ttf (Text Regular)
+- Newsreader16pt-Italic.ttf (Text Italic)
+- Newsreader16pt-SemiBold.ttf (Text SemiBold)
+- Newsreader16pt-SemiBoldItalic.ttf (Text SemiBold Italic)
+- Newsreader72pt-SemiBold.ttf (Display SemiBold)
+- Newsreader6pt-Regular.ttf (Caption Regular)
+
+The 16pt, 72pt and 6pt filenames are the upstream static optical cuts for
+Newsreader Text, Display and Caption respectively. The files are copied
+unchanged from the official repository. Do not replace them with files from
+Production Type's commercial download service; this directory intentionally
+uses the open-source OFL distribution.

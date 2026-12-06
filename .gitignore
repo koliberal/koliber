@@ -1,0 +1,3 @@
+/koliber
+*.epub
+!ebook/testdata/*.epub

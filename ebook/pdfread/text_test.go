@@ -1,0 +1,229 @@
+package pdfread
+
+import (
+	"strconv"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+// stextPage builds a one-page structured text document from glyph rows.
+// Each row is a baseline, a size, a face and a list of glyphs with their left
+// and right edges.
+type glyph struct {
+	c      string
+	x0, x1 float64
+}
+
+type row struct {
+	font     string
+	size     float64
+	baseline float64
+	glyphs   []glyph
+}
+
+func stextXML(rows ...row) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><document><page id="page1" width="400" height="600"><block>`)
+	for _, r := range rows {
+		b.WriteString(`<line><font name="` + r.font + `" size="` + ftoa(r.size) + `">`)
+		top := r.baseline - r.size*0.75
+		for _, g := range r.glyphs {
+			b.WriteString(`<char quad="` + ftoa(g.x0) + " " + ftoa(top) + " " + ftoa(g.x1) + " " + ftoa(top) + " " +
+				ftoa(g.x0) + " " + ftoa(r.baseline) + " " + ftoa(g.x1) + " " + ftoa(r.baseline) +
+				`" x="` + ftoa(g.x0) + `" y="` + ftoa(r.baseline) + `" c="` + g.c + `"/>`)
+		}
+		b.WriteString(`</font></line>`)
+	}
+	b.WriteString(`</block></page></document>`)
+	return b.String()
+}
+
+func ftoa(f float64) string { return strconv.FormatFloat(f, 'f', -1, 64) }
+
+// glyphsOf lays text out at a fixed advance, which is all these tests need.
+func glyphsOf(s string, x, advance float64) []glyph {
+	var out []glyph
+	for _, r := range s {
+		out = append(out, glyph{c: xmlEscape(string(r)), x0: x, x1: x + advance})
+		x += advance
+	}
+	return out
+}
+
+func xmlEscape(s string) string {
+	return strings.NewReplacer("&", "&amp;", "<", "&lt;", `"`, "&quot;").Replace(s)
+}
+
+func TestPhantomSpaceAfterLigatureIsDropped(t *testing.T) {
+	// "rafi nuara" exactly as InDesign writes it: the fi ligature maps to two
+	// letters, and a space glyph is placed back inside the ligature's box.
+	glyphs := glyphsOf("ra", 10, 5)
+	glyphs = append(glyphs,
+		glyph{c: "f", x0: 20, x1: 27.5},
+		glyph{c: "i", x0: 27.5, x1: 27.5},
+		glyph{c: " ", x0: 23.7, x1: 26.8},
+	)
+	glyphs = append(glyphs, glyphsOf("nuara", 27.5, 5)...)
+	doc, err := parseStext(strings.NewReader(stextXML(row{font: "Palatino-Roman", size: 12, baseline: 100, glyphs: glyphs})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Pages[0].Lines[0].Text(); got != "rafinuara" {
+		t.Fatalf("got %q, want %q", got, "rafinuara")
+	}
+}
+
+func TestRealSpaceIsKept(t *testing.T) {
+	glyphs := glyphsOf("një", 10, 5)
+	glyphs = append(glyphs, glyph{c: " ", x0: 25, x1: 28})
+	glyphs = append(glyphs, glyphsOf("nga", 29, 5)...)
+	doc, err := parseStext(strings.NewReader(stextXML(row{font: "Palatino-Roman", size: 12, baseline: 100, glyphs: glyphs})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Pages[0].Lines[0].Text(); got != "një nga" {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestSuperscriptAttachesToItsLine(t *testing.T) {
+	body := row{font: "Garamond", size: 12, baseline: 100, glyphs: glyphsOf("fjala", 10, 5)}
+	note := row{font: "Garamond", size: 7, baseline: 95, glyphs: glyphsOf("3", 35.2, 3)}
+	doc, err := parseStext(strings.NewReader(stextXML(body, note)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := doc.Pages[0].Lines
+	if len(lines) != 1 {
+		t.Fatalf("got %d lines, want the superscript inside its line", len(lines))
+	}
+	spans := lines[0].Spans
+	if len(spans) != 2 || !spans[1].Super || spans[1].Text != "3" {
+		t.Fatalf("spans = %+v", spans)
+	}
+}
+
+func TestFaceNames(t *testing.T) {
+	cases := []struct {
+		name         string
+		bold, italic bool
+	}{
+		{"PalatinoLinotype-Roman", false, false},
+		{"PalatinoLinotype-BoldIta", true, true},
+		{"TimesNewRomanPS-ItalicMT", false, true},
+		{"Garamond-Bold", true, false},
+		{"BookAntiqua", false, false},
+		{"MinionPro-SemiboldIt", true, true},
+	}
+	for _, c := range cases {
+		if isBoldFace(c.name) != c.bold || isItalicFace(c.name) != c.italic {
+			t.Errorf("%s: bold=%v italic=%v", c.name, isBoldFace(c.name), isItalicFace(c.name))
+		}
+	}
+	if stripSubsetTag("FEBBOL+PalatinoLinotype-Roman") != "PalatinoLinotype-Roman" {
+		t.Error("subset tag kept")
+	}
+}
+
+func TestControlCharacterIsUnmapped(t *testing.T) {
+	// MuPDF writes a glyph mapped to a control character as a reference
+	// XML forbids. Read a byte at a time, the reference is cut by every read.
+	glyphs := glyphsOf("një", 10, 5)
+	glyphs = append(glyphs, glyph{c: "&#x8;", x0: 25, x1: 27})
+	glyphs = append(glyphs, glyphsOf("ri", 27, 5)...)
+	doc, err := parseStext(iotest.OneByteReader(strings.NewReader(stextXML(row{font: "Garamond", size: 12, baseline: 100, glyphs: glyphs}))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Unmapped != 1 {
+		t.Errorf("unmapped %d, want 1", doc.Unmapped)
+	}
+	if got := doc.Pages[0].Lines[0].Text(); got != "njëri" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSpaceThatMovesNothingIsMarked(t *testing.T) {
+	// "mby tëse": the space glyph is placed, and the next letter is set
+	// where it stands. The space after "nga" moves the pen as a space does.
+	glyphs := glyphsOf("mby", 10, 5)
+	glyphs = append(glyphs, glyph{c: " ", x0: 25, x1: 28})
+	glyphs = append(glyphs, glyphsOf("tëse", 25, 5)...)
+	glyphs = append(glyphs, glyph{c: " ", x0: 45, x1: 48})
+	glyphs = append(glyphs, glyphsOf("nga", 48, 5)...)
+	doc, err := parseStext(strings.NewReader(stextXML(row{font: "Garamond", size: 12, baseline: 100, glyphs: glyphs})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := doc.Pages[0].Lines[0]
+	if got := l.markedText(); got != "mby\x00tëse nga" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestDropCapStartsItsLine(t *testing.T) {
+	// A two-line drop cap sits on the second line's baseline, and the
+	// lines beside it are set in by its width.
+	first := row{font: "BookAntiqua", size: 11, baseline: 100, glyphs: glyphsOf("homa është e vogël.", 90, 5.5)}
+	letter := row{font: "BookAntiqua", size: 34, baseline: 115, glyphs: []glyph{{c: "D", x0: 64, x1: 88}}}
+	second := row{font: "BookAntiqua", size: 11, baseline: 115, glyphs: glyphsOf("Atmosfera mbytëse, me gjithë", 90, 5.5)}
+	third := row{font: "BookAntiqua", size: 11, baseline: 130, glyphs: glyphsOf("muret e çelëta ngjyrë gurkali", 50, 5.5)}
+	doc, err := parseStext(strings.NewReader(stextXML(first, letter, second, third)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := doc.Pages[0].Lines
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines", len(lines))
+	}
+	if got := lines[0].Text(); got != "Dhoma është e vogël." {
+		t.Errorf("first line %q", got)
+	}
+	if got := lines[1].Text(); got != "Atmosfera mbytëse, me gjithë" || lines[1].X0 != 50 {
+		t.Errorf("second line %q from %.1f, want it at the paragraph's left edge", got, lines[1].X0)
+	}
+}
+
+func TestTextPrintedTwiceIsReadOnce(t *testing.T) {
+	// A line in two layers, and a heading struck again a third of a point to
+	// the side for a bold face. "ll" at a quarter em apart stays two letters.
+	line := row{font: "Meridien", size: 10, baseline: 100, glyphs: glyphsOf("Pallati ra", 10, 2.5)}
+	heading := row{font: "Meridien", size: 14, baseline: 60, glyphs: glyphsOf("Parathënie", 10, 7)}
+	struck := heading
+	struck.glyphs = glyphsOf("Parathënie", 10.3, 7)
+	doc, err := parseStext(strings.NewReader(stextXML(heading, struck, line, line)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range doc.Pages[0].Lines {
+		got = append(got, l.Text())
+	}
+	if strings.Join(got, "|") != "Parathënie|Pallati ra" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestLigatureTwinIsNotPrintedTwice(t *testing.T) {
+	// A word processor's "fl" ligature puts its "l" where the next "l"
+	// begins, and a phantom space inside the ligature; a note's number
+	// printed twice is two glyphs again.
+	word := row{font: "Times", size: 12, baseline: 100, glyphs: []glyph{
+		{"f", 212.9, 219.25}, {"l", 219.254, 222.5}, {" ", 216.08, 219.2},
+		{"l", 219.249, 221.9}, {"u", 221.93, 227.6}, {"s", 227.66, 231.9},
+		{"k", 231.93, 237.4}, {"a", 237.42, 242.1},
+	}}
+	note := row{font: "Times", size: 12, baseline: 140, glyphs: glyphsOf("32", 100, 6)}
+	doc, err := parseStext(strings.NewReader(stextXML(word, note, note)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, l := range doc.Pages[0].Lines {
+		got = append(got, l.Text())
+	}
+	if strings.Join(got, "|") != "flluska|32" {
+		t.Errorf("got %q", got)
+	}
+}

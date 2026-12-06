@@ -1,0 +1,752 @@
+@charset "utf-8";
+@namespace epub "http://www.idpf.org/2007/ops";
+
+@font-face{
+	font-family: "Newsreader Text";
+	font-style: normal;
+	font-weight: 400;
+	src: url("../fonts/newsreader/Newsreader16pt-Regular.ttf") format("truetype");
+}
+
+@font-face{
+	font-family: "Newsreader Text";
+	font-style: italic;
+	font-weight: 400;
+	src: url("../fonts/newsreader/Newsreader16pt-Italic.ttf") format("truetype");
+}
+
+@font-face{
+	font-family: "Newsreader Text";
+	font-style: normal;
+	font-weight: 600;
+	src: url("../fonts/newsreader/Newsreader16pt-SemiBold.ttf") format("truetype");
+}
+
+@font-face{
+	font-family: "Newsreader Text";
+	font-style: italic;
+	font-weight: 600;
+	src: url("../fonts/newsreader/Newsreader16pt-SemiBoldItalic.ttf") format("truetype");
+}
+
+@font-face{
+	font-family: "Newsreader Display";
+	font-style: normal;
+	font-weight: 600;
+	src: url("../fonts/newsreader/Newsreader72pt-SemiBold.ttf") format("truetype");
+}
+
+@font-face{
+	font-family: "Newsreader Caption";
+	font-style: normal;
+	font-weight: 400;
+	src: url("../fonts/newsreader/Newsreader6pt-Regular.ttf") format("truetype");
+}
+
+/* Kolibër house overrides on top of core.css, the same house layer Kolibër's
+   classics are set in, so a publisher's book and a Kolibër classic are set
+   alike. Language-neutral: books are multi-language, so hyphenation is
+   enabled for every language rather than a specific one. */
+
+body{
+	font-family: "Newsreader Text", serif;
+	hyphens: auto;
+	-epub-hyphens: auto;
+}
+
+b,
+strong{
+	font-variant: normal;
+	font-weight: 600;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+hgroup,
+hgroup > *{
+	font-family: "Newsreader Text", serif;
+	font-variant: normal;
+	font-weight: 600;
+}
+
+/* The expressive Display cut is reserved for true publication/chapter titles.
+   A chapter inside a part carries an h3, one level down, and is still a
+   chapter. */
+[epub|type~="fulltitle"],
+section[epub|type~="chapter"] > h1,
+section[epub|type~="chapter"] > h2,
+section[epub|type~="chapter"] > h3[epub|type~="title"],
+section[epub|type~="chapter"] > header > h1,
+section[epub|type~="chapter"] > header > h2,
+section[epub|type~="chapter"] > header > h3[epub|type~="title"],
+section[epub|type~="chapter"] > hgroup:first-child > :first-child,
+section[epub|type~="chapter"] > header > hgroup > :first-child{
+	font-family: "Newsreader Display", "Newsreader Text", serif;
+	font-weight: 600;
+}
+
+/* Kolibër divergence from Standard Ebooks: headings sit flush left, and the
+   spacing is tightened so a title binds to the text it introduces. Centering
+   is opt-in per element (class="centered"); the centered front-matter
+   compositions (title page, imprint, dedication) keep it below. */
+h1,
+h2,
+h3,
+h4,
+h5,
+h6,
+hgroup{
+	margin: 2em 0 1em;
+	text-align: left;
+}
+
+/* …but the parts of a title group stay welded together: that margin belongs
+   to the group as a whole, not to the title and subtitle separately. (Without
+   this the rule above would re-open the gap core.css closes, since it matches
+   the hN inside the group and lands later in the cascade.) Spelled out per
+   element rather than as `hgroup > *` so it outranks any bare `h2`/`p` margin
+   a reading system injects, instead of merely coming later than one. */
+hgroup > h1,
+hgroup > h2,
+hgroup > h3,
+hgroup > h4,
+hgroup > h5,
+hgroup > h6,
+hgroup > p{
+	margin: 0;
+}
+
+/* An explicit scale. Without one the reading system's defaults apply, which
+   makes an h2 half again the body size at whatever the reader has chosen, and
+   a chapter title then fills the screen. */
+h1{
+	font-size: 1.6em;
+	line-height: 1.15;
+}
+
+h2{
+	font-size: 1.4em;
+	line-height: 1.2;
+}
+
+h3{
+	font-size: 1.15em;
+	line-height: 1.25;
+	margin: 1.8em 0 0.6em;
+}
+
+h4{
+	font-size: 1.05em;
+	margin: 1.6em 0 0.5em;
+}
+
+h5,
+h6{
+	font-size: 1em;
+	font-style: italic;
+	font-weight: 400;
+	margin: 1.4em 0 0.4em;
+}
+
+/* A division's own title opens the page, so it needs no space above it and a
+   generous amount below, the way a chapter opening is set. It keeps the size
+   of a division title at whatever level it sits: a chapter inside a part is
+   an h3 and still a chapter. */
+section > h1:first-child,
+section > h2:first-child,
+section > h3[epub|type~="title"]:first-child,
+section > hgroup:first-child,
+section > header:first-child{
+	margin-top: 0;
+}
+
+section > h1:first-child,
+section > h2:first-child,
+section > h3[epub|type~="title"]:first-child,
+section > hgroup:first-child{
+	margin-bottom: 2em;
+}
+
+section > h3[epub|type~="title"],
+section > header > h3[epub|type~="title"],
+section > hgroup:first-child > :first-child,
+section > header > hgroup > :first-child{
+	font-size: 1.4em;
+	line-height: 1.2;
+}
+
+/* The lines under a title in its group: the division's name under its number
+   ("Kreu II" over "Fillimi i Komitetit") and a subtitle. They are the quieter
+   half of the pair, lighter than the title they hang from. */
+hgroup > p{
+	font-size: 1.15em;
+	font-weight: 400;
+	line-height: 1.25;
+	text-indent: 0;
+}
+
+hgroup > p[epub|type~="subtitle"]{
+	font-size: 1em;
+	font-style: italic;
+	margin-top: .3em;
+}
+
+header{
+	text-align: left;
+}
+
+article > header + *,
+section > header + *{
+	margin-top: 1.5em;
+}
+
+h1.centered,
+h2.centered,
+h3.centered,
+h4.centered,
+h5.centered,
+h6.centered,
+hgroup.centered,
+header.centered{
+	text-align: center;
+}
+
+/* Caption is purpose-drawn for notes and genuinely small text. */
+small,
+[epub|type~="footnote"],
+[epub|type~="endnote"],
+section[epub|type~="footnotes"] > ol,
+section[epub|type~="endnotes"] > ol{
+	font-family: "Newsreader Caption", "Newsreader Text", serif;
+}
+
+/* Caption's x-height is 1.2 times Text's at one size: .67em gives the notes
+   letters four fifths the height of the text's, as a printed note has. */
+section[epub|type~="endnotes"] > ol{
+	font-size: .67em;
+	line-height: 1.4;
+}
+
+/* Title page.
+
+   A composed page, not a run of paragraphs: the title sits a third of the way
+   down, the credits gather under it and the publisher settles at the foot.
+   The epub:type sits on each paragraph rather than on a span inside it, so
+   these margins actually apply. The drop is the title's own: a print
+   edition's title page, kept, starts where its own empty lines start it. */
+section[epub|type~="titlepage"]{
+	text-align: center;
+}
+
+section[epub|type~="titlepage"] > h1:first-child{
+	margin-top: 22%;
+}
+
+section[epub|type~="titlepage"] h1,
+section[epub|type~="titlepage"] h2,
+section[epub|type~="titlepage"] hgroup,
+section[epub|type~="titlepage"] p,
+section[epub|type~="dedication"] h1,
+section[epub|type~="dedication"] h2{
+	text-align: center;
+	text-indent: 0;
+}
+
+[epub|type~="fulltitle"]{
+	font-size: 1.8em;
+	line-height: 1.15;
+	margin: 0;
+}
+
+section[epub|type~="titlepage"] [epub|type~="subtitle"]{
+	font-size: 1.15em;
+	font-style: italic;
+	font-weight: 400;
+	margin: 0.75em 0 0;
+}
+
+[epub|type~="z3998:author"]{
+	font-size: 1.2em;
+	font-style: italic;
+	margin: 2.5em 0 0;
+}
+
+section[epub|type~="titlepage"] p.work-form{
+	font-size: 0.95em;
+	letter-spacing: 0.04em;
+	margin: 1.25em 0 0;
+}
+
+section[epub|type~="titlepage"] p.contributor{
+	font-size: 0.9em;
+	margin: 0.75em 0 0;
+}
+
+section[epub|type~="titlepage"] p.publisher{
+	font-variant: small-caps;
+	font-size: 0.9em;
+	margin-top: 4em;
+}
+
+/* The place and year sit under the publisher, or take its place at the foot
+   when there is none. */
+section[epub|type~="titlepage"] p.place{
+	font-size: 0.85em;
+	margin: 4em 0 0;
+}
+
+section[epub|type~="titlepage"] p.publisher + p.place{
+	margin-top: 0.3em;
+}
+
+/* Rights page.
+
+   Set the way a printed copyright page is: small, flush left, from the top of
+   the page and with no heading, in groups with a line of air between them:
+   the book and its people, the edition, the rights, and the ISBN a little
+   further down. */
+section[epub|type~="imprint"]{
+	font-size: 0.8em;
+	line-height: 1.45;
+}
+
+section[epub|type~="imprint"] p{
+	margin: 0;
+	text-align: left;
+	text-indent: 0;
+}
+
+section[epub|type~="imprint"] p.edition,
+section[epub|type~="imprint"] p.rights{
+	margin-top: 1.45em;
+}
+
+section[epub|type~="imprint"] p.isbn{
+	margin-top: 2.9em;
+}
+
+/* The author's name, set large on the title page, is one line among the
+   others here. */
+section[epub|type~="imprint"] [epub|type~="z3998:author"]{
+	font-size: 1em;
+	font-style: normal;
+	margin: 0;
+}
+
+/* A print edition's own pages, kept as they are set.
+
+   Each line keeps its alignment, its type size against the page's own text
+   in the steps of the CSS size keywords, and the empty lines above it. The
+   rules name the section's epub:type so they outrank the centring and the
+   flush left the title page and the rights page give their own lines. An
+   empty line is measured in rem, the size of the text, so a line set large
+   is not pushed further down for it. A colophon is set like a rights page.
+   The short pages a book without titles sets apart are set the same way;
+   the ones before its text stand in a section with no epub:type, which the
+   plain selectors reach. */
+section[epub|type~="colophon"]{
+	font-size: 0.8em;
+	line-height: 1.45;
+}
+
+section[epub|type] p.align-left,
+section p.align-left,
+section[epub|type] p.align-center,
+section p.align-center,
+section[epub|type] p.align-right,
+section p.align-right{
+	margin: 0;
+	text-indent: 0;
+}
+
+section[epub|type] p.align-left,
+section p.align-left{
+	text-align: left;
+}
+
+section[epub|type] p.align-center,
+section p.align-center{
+	text-align: center;
+}
+
+section[epub|type] p.align-right,
+section p.align-right{
+	text-align: right;
+}
+
+section[epub|type] p.size-xx-small,
+section p.size-xx-small{
+	font-size: 0.6em;
+}
+
+section[epub|type] p.size-x-small,
+section p.size-x-small{
+	font-size: 0.75em;
+}
+
+section[epub|type] p.size-small,
+section p.size-small{
+	font-size: 0.89em;
+}
+
+section[epub|type] p.size-large,
+section p.size-large{
+	font-size: 1.2em;
+}
+
+section[epub|type] p.size-x-large,
+section p.size-x-large{
+	font-size: 1.5em;
+	line-height: 1.2;
+}
+
+section[epub|type] p.size-xx-large,
+section p.size-xx-large{
+	font-size: 2em;
+	line-height: 1.15;
+}
+
+section[epub|type] p.size-xxx-large,
+section p.size-xxx-large{
+	font-size: 3em;
+	line-height: 1.1;
+}
+
+section[epub|type] p.gap-1,
+section p.gap-1{
+	margin-top: 1.45rem;
+}
+
+section[epub|type] p.gap-2,
+section p.gap-2{
+	margin-top: 2.9rem;
+}
+
+section[epub|type] p.gap-3,
+section p.gap-3{
+	margin-top: 4.35rem;
+}
+
+section[epub|type] p.gap-4,
+section p.gap-4{
+	margin-top: 5.8rem;
+}
+
+/* A picture on such a page, a publisher's mark or a funder's flag, is set at
+   the size it was made for, never wider than the page. */
+section[epub|type] p.align-left img,
+section p.align-left img,
+section[epub|type] p.align-center img,
+section p.align-center img,
+section[epub|type] p.align-right img,
+section p.align-right img{
+	max-width: 100%;
+	height: auto;
+}
+
+/* Part dividers: a division title alone on an otherwise blank page.
+
+   The flush-left heading rule above binds a title to the text it introduces;
+   a divider has no text under it to bind to, so it reverts to the centred
+   setting the printed page uses, about two-fifths down.
+
+   The offset is in `vh`, not `%`: a percentage margin resolves against the
+   column *width*, so the same rule lands at 31% of the page height on a
+   portrait page and 68%, the bottom third, on a landscape one. `vh` is the
+   page box when paginated and the viewport when scrolling, holding ~41% in
+   both. True vertical centring is deliberately not used: it needs a definite
+   height, and `min-height: 100vh` overflows the page box and emits a blank
+   page after every divider. */
+section[epub|type~="part"]{
+	margin-top: 40vh;
+}
+
+section[epub|type~="part"] > h2,
+section[epub|type~="part"] > hgroup,
+section[epub|type~="part"] > header{
+	text-align: center;
+}
+
+/* The pages the author put before the text. The epigraph and the dedication
+   are display pages: set in the middle of the screen, the epigraph in italics
+   (an italic run inside it flips back to roman), a dedication's paragraphs
+   without a first-line indent. */
+section[epub|type~="epigraph"],
+section[epub|type~="dedication"]{
+	margin-top: 20vh;
+	text-align: center;
+}
+
+section[epub|type~="epigraph"] blockquote{
+	display: inline-block;
+	font-style: italic;
+	margin: 0;
+	text-align: left;
+}
+
+section[epub|type~="epigraph"] blockquote i,
+section[epub|type~="epigraph"] blockquote em{
+	font-style: normal;
+}
+
+section[epub|type~="epigraph"] blockquote p{
+	padding-left: 0;
+}
+
+section[epub|type~="dedication"] p{
+	margin: 1em auto;
+	max-width: 30em;
+	text-indent: 0;
+}
+
+/* A sign-off: the place and date and the name a preface, a dedication or a
+   chapter ends with. */
+section > footer{
+	margin-top: 2em;
+}
+
+section > footer p{
+	text-indent: 0;
+}
+
+section > footer p[epub|type~="z3998:signature"]{
+	font-variant: small-caps;
+	text-align: right;
+}
+
+/* An epigraph opening a chapter, under its title. */
+blockquote[epub|type~="epigraph"]{
+	font-style: italic;
+	hyphens: none;
+	-epub-hyphens: none;
+	margin: 1em 0 1em 2.5em;
+}
+
+blockquote[epub|type~="epigraph"] i,
+blockquote[epub|type~="epigraph"] em{
+	font-style: normal;
+}
+
+blockquote[epub|type~="epigraph"] cite,
+section[epub|type~="epigraph"] blockquote cite{
+	font-style: normal;
+	font-variant: small-caps;
+	margin-top: .5em;
+}
+
+/* Letters: the place, the date and the greeting at the head, ranged right
+   above the body as a letter sets them; the signature at the foot. */
+blockquote[epub|type~="z3998:letter"] > header{
+	margin-bottom: 1em;
+	text-align: right;
+}
+
+blockquote[epub|type~="z3998:letter"] > header p[epub|type~="z3998:salutation"]{
+	text-align: left;
+}
+
+blockquote[epub|type~="z3998:letter"] > header p,
+blockquote[epub|type~="z3998:letter"] > footer p{
+	text-indent: 0;
+}
+
+blockquote[epub|type~="z3998:letter"] > footer{
+	margin-top: 1em;
+	text-align: right;
+}
+
+blockquote[epub|type~="z3998:letter"] > footer [epub|type~="z3998:signature"]{
+	font-variant: small-caps;
+}
+
+blockquote[epub|type~="z3998:letter"] > p[epub|type~="z3998:postscript"]{
+	margin-top: 1.5em;
+	text-indent: 0;
+}
+
+/* Verse: keep lines flush-left with a hanging indent for wrapped lines.
+   Each line is its own block so the indent distinguishes a wrapped (turned)
+   line from a new verse; the <br/> separators stay in the markup for reading
+   systems that ignore CSS, and are hidden here. */
+[epub|type~="z3998:poem"]{
+	text-align: left;
+}
+
+[epub|type~="z3998:poem"] p{
+	margin: 1em 0;
+	padding-left: 1.2em;   /* room for a spoken line's dash; see .dash */
+}
+
+[epub|type~="z3998:poem"] p > span{
+	display: block;
+	padding-left: 1.5em;
+	text-indent: -1.5em;
+}
+
+[epub|type~="z3998:poem"] p > span + br{
+	display: none;
+}
+
+/* Indent levels for a line set deeper than the verse around it, the short
+   closing line of a quatrain, a refrain answering the stanza (Standard
+   Ebooks' .i1/.i2 convention). padding-left steps by 1.5em per level while
+   text-indent keeps the same hanging indent for wrapped lines. */
+[epub|type~="z3998:poem"] p > span.i1{
+	padding-left: 3.0em;
+	text-indent: -1.5em;
+}
+
+[epub|type~="z3998:poem"] p > span.i2{
+	padding-left: 4.5em;
+	text-indent: -1.5em;
+}
+
+[epub|type~="z3998:poem"] p > span.i3{
+	padding-left: 6.0em;
+	text-indent: -1.5em;
+}
+
+[epub|type~="z3998:poem"] p > span.i4{
+	padding-left: 7.5em;
+	text-indent: -1.5em;
+}
+
+/* A leading em dash marks speech in verse. Taken out of the flow it takes no
+   space in the line, so the word after it starts where every other line's
+   first word does, at whatever indent level; positioned rather than floated,
+   because a float here inherits the line's negative text-indent, collapses
+   to no width and draws its glyph into whatever margin the reader happens to
+   leave. Every poem is inset by the dash's width (the padding on the
+   stanza, above), so the dash hangs inside the text column, never clipped,
+   and every poem's left edge is the same whether or not it has a spoken
+   line. */
+[epub|type~="z3998:poem"] .dash{
+	position: absolute;
+	margin-left: -1.2em;
+	text-indent: 0;
+}
+
+/* A poem of a collection, a document of its own. Its lines keep their left
+   edge, because the breaks are the poet's, but the poem as a whole stands on
+   the page's axis: the block is as wide as its longest line and centred, so
+   a poem of short lines does not hug the left margin. Its title is centred
+   over it, the way books of poems are set. A title in another language, the
+   poem's translation, is set exactly like it. Verse quoted in prose is
+   untouched. A reading system without fit-content sets the poem full width,
+   flush left, which is where it started.
+
+   The stanzas keep room on their left for a spoken line's dash. The same
+   room on the poem's right, and before its title, makes it the text that is
+   centred, and the title centred over the text. */
+article[epub|type~="z3998:poem"]{
+	width: -webkit-fit-content;
+	width: -moz-fit-content;
+	width: fit-content;
+	max-width: 100%;
+	margin-left: auto;
+	margin-right: auto;
+	padding-right: 1.2em;
+}
+
+article[epub|type~="z3998:poem"] > h2,
+article[epub|type~="z3998:poem"] > h3,
+article[epub|type~="z3998:poem"] > h4,
+article[epub|type~="z3998:poem"] > h5,
+article[epub|type~="z3998:poem"] > h6,
+article[epub|type~="z3998:poem"] > hgroup{
+	margin: 0 0 2em;
+	padding-left: 1.2em;
+	text-align: center;
+}
+
+article[epub|type~="z3998:poem"] > h2,
+article[epub|type~="z3998:poem"] > h3,
+article[epub|type~="z3998:poem"] > h4,
+article[epub|type~="z3998:poem"] > h5,
+article[epub|type~="z3998:poem"] > h6,
+article[epub|type~="z3998:poem"] > hgroup > :first-child{
+	font-size: 1.15em;
+	font-style: normal;
+	font-weight: 600;
+	line-height: 1.25;
+}
+
+/* Figures. A picture and its caption are one object, and a caption alone on
+   the next, otherwise empty, page is the failure worth designing against.
+
+   break-inside tells the engine to keep the pair together, in the three
+   spellings reading systems are split on: Chromium takes break-inside, older
+   WebKit only the prefixed form. An engine can only honour it if the pair
+   fits on a page, so the image is capped to a fraction of one: a plain vh
+   value, never calc(), because mixed-unit calc is dropped whole by engines
+   that do not support it, which would leave no cap at all.
+
+   The image stays INLINE. display:block is what fragments a figure in WebKit
+   readers (Apple Books, Readium swift-toolkit), slicing the image itself
+   across pages; centring therefore comes from the figure's text-align, not
+   from auto margins. */
+figure.illustration{
+	margin: 1.5em auto;
+	max-width: 32em;
+	text-align: center;
+	-webkit-column-break-inside: avoid;
+	page-break-inside: avoid;
+	break-inside: avoid;
+}
+
+figure.illustration img{
+	max-width: 100%;
+	max-height: 60vh;
+	height: auto;
+}
+
+/* A caption is short and must never be split: half of it overleaf is the
+   same failure as all of it overleaf. */
+figure.illustration figcaption{
+	font-size: .85em;
+	margin-top: .5em;
+	text-align: center;
+	-webkit-column-break-inside: avoid;
+	page-break-inside: avoid;
+	break-inside: avoid;
+}
+
+[epub|type~="pagebreak"]{
+	speak: never;
+}
+
+/* Page breaks between top-level divisions.
+
+   Every division gets its own content document, so a reading system already
+   breaks between them. These rules are belt and braces for the reading
+   systems that paginate continuously, and they are harmless where the break
+   already happens: a forced break at the very start of a document is ignored.
+   Both the modern and legacy properties are set for older e-readers. */
+section[epub|type~="halftitlepage"],
+section[epub|type~="titlepage"],
+section[epub|type~="dedication"],
+section[epub|type~="epigraph"],
+section[epub|type~="foreword"],
+section[epub|type~="preface"],
+section[epub|type~="introduction"],
+section[epub|type~="prologue"],
+section[epub|type~="part"],
+section[epub|type~="chapter"],
+section[epub|type~="division"],
+section[epub|type~="epilogue"],
+section[epub|type~="afterword"],
+section[epub|type~="conclusion"],
+section[epub|type~="endnotes"],
+section[epub|type~="appendix"],
+section[epub|type~="glossary"],
+section[epub|type~="bibliography"],
+section[epub|type~="index"],
+section[epub|type~="colophon"]{
+	page-break-before: always;
+	break-before: page;
+}
+

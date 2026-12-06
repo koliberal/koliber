@@ -1,0 +1,34 @@
+Source: Standard Ebooks core.css
+Repository: https://github.com/standardebooks/tools
+Canonical file: se/data/templates/core.css
+License: CC0 1.0 Universal Public Domain Dedication
+  (see https://github.com/standardebooks/tools/blob/master/se/data/templates/LICENSE.md)
+
+core.css is the Standard Ebooks core.css plus the rules every Kolibër edition
+needs on top of it, namely the paragraph after an h1 set flush, the .smallcaps
+class, the table rules with their align-center and align-right classes, and
+sup. It is embedded into every EPUB koliber builds, so a publisher's book and
+a Kolibër classic start from the same base stylesheet.
+
+Standard Ebooks releases its editions and the stylesheet shipped within them to
+the public domain via the CC0 1.0 Universal Public Domain Dedication, so core.css
+may be reused here without restriction.
+
+core.css references no external fonts or images. The separate Kolibër
+local.css house layer references the Newsreader files vendored under
+../fonts/newsreader/ and embedded into every EPUB koliber builds.
+
+To refresh: compare with se/data/templates/core.css in standardebooks/tools,
+keep the Kolibër rules above, and rebuild (the file is embedded via go:embed
+in assets.go). Keep the
+`@namespace epub "http://www.idpf.org/2007/ops";` declaration intact: the
+`epub|type` selectors depend on it.
+
+---
+
+local.css is NOT from Standard Ebooks. It is the Kolibër house layer authored
+for this project. It sits on top of core.css (load order: core first, then
+local) and provides project-specific niceties (Newsreader typography,
+page-break handling, verse / z3998:poem styling, title-page layout). It is
+language-neutral: books are multi-language, so it does not hard-code any
+single language's rules.

@@ -88,6 +88,28 @@ func TestEmptyLinesAroundSetApartLinesAreNoBreaks(t *testing.T) {
 	}
 }
 
+// A still space inside a word broken at the line's end leaves a fragment
+// on its right, "r" of "mbërthyer": the fragment is no word, whatever the book
+// spells as "r" elsewhere, and the space goes.
+func TestStillSpaceBeforeALineEndHyphenIsMended(t *testing.T) {
+	p1 := filler(newPage(1), 4)
+	// The book's word list holds stray fragments, "r" and "mbë" among them,
+	// as a PDF read badly elsewhere leaves them.
+	p1.para("Shkronja r vjen pas shkronjës q në alfabet, dhe mbë si", "fjalë nuk e mësuan.")
+	p1.para("Ai u mbërthye pas derës.")
+	text := "Dritarja ku i kishte mbë r-"
+	l := textLine(left, p1.y, 10, "Garamond", text)
+	stretch(l, right)
+	l.Spans[0].Still = []int{strings.Index(text, "mbë r") + len("mbë")}
+	p1.line(l)
+	p1.para("thyer sytë ndriçonte një shesh.")
+	filler(p1, 4)
+	b := analyse(book(p1, filler(newPage(2), 8), filler(newPage(3), 8)), Hints{}, Options{})
+	if got := blockTexts(b); !strings.Contains(got, "kishte mbërthyer sytë") {
+		t.Errorf("want “kishte mbërthyer sytë” in:\n%s", got)
+	}
+}
+
 func TestBookWithoutTitles(t *testing.T) {
 	halfTitle := newPage(1).at(200)
 	halfTitle.line(textLine(170, 200, 10, "Garamond", "Libri i provës"))

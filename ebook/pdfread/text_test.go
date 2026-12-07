@@ -87,6 +87,40 @@ func TestRealSpaceIsKept(t *testing.T) {
 	}
 }
 
+// MuPDF 1.23 reports a still space twice at the same point, where 1.28
+// reports it once; either way it is one space, and still.
+func TestStillSpaceReportedTwiceIsOne(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		glyphs := glyphsOf("dri", 49, 5)
+		for i := 0; i < n; i++ {
+			glyphs = append(glyphs, glyph{c: " ", x0: 64, x1: 66.75})
+		}
+		glyphs = append(glyphs, glyphsOf("taret", 64, 5)...)
+		doc, err := parseStext(strings.NewReader(stextXML(row{font: "Palatino-Roman", size: 12, baseline: 100, glyphs: glyphs})))
+		if err != nil {
+			t.Fatal(err)
+		}
+		span := doc.Pages[0].Lines[0].Spans[0]
+		if span.Text != "dri taret" || len(span.Still) != 1 || span.Still[0] != 3 {
+			t.Fatalf("%d spaces: text %q, still %v", n, span.Text, span.Still)
+		}
+	}
+}
+
+// MuPDF 1.23 reads a line-end hyphen as a space and a hyphen set at the same
+// point; the space moves the pen nothing and the word is broken, not spaced.
+func TestSpaceUnderALineEndHyphenIsDropped(t *testing.T) {
+	glyphs := glyphsOf("mbër", 10, 5)
+	glyphs = append(glyphs, glyph{c: " ", x0: 30, x1: 32.8}, glyph{c: "-", x0: 30, x1: 33.4})
+	doc, err := parseStext(strings.NewReader(stextXML(row{font: "Palatino-Roman", size: 12, baseline: 100, glyphs: glyphs})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Pages[0].Lines[0].Text(); got != "mbër-" {
+		t.Fatalf("got %q, want %q", got, "mbër-")
+	}
+}
+
 func TestSuperscriptAttachesToItsLine(t *testing.T) {
 	body := row{font: "Garamond", size: 12, baseline: 100, glyphs: glyphsOf("fjala", 10, 5)}
 	note := row{font: "Garamond", size: 7, baseline: 95, glyphs: glyphsOf("3", 35.2, 3)}

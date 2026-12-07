@@ -631,6 +631,7 @@ func attachDropCaps(lines []*pdfLine) []*pdfLine {
 }
 
 func dropPhantomSpaces(chars []stextChar) []stextChar {
+	chars = dropRepeatedSpaces(chars)
 	out := chars[:0:0]
 	for i, c := range chars {
 		if c.r == ' ' && len(out) > 0 {
@@ -642,9 +643,43 @@ func dropPhantomSpaces(chars []stextChar) []stextChar {
 			if prev.r != ' ' && c.x0 < prev.x1-width*0.5 {
 				continue
 			}
+			if unicode.IsLetter(prev.r) && endsOnHyphenAt(chars[i+1:], c) {
+				continue
+			}
 			// The next glyph set where the space stands, between letters.
 			c.still = i+1 < len(chars) && unicode.IsLetter(prev.r) && unicode.IsLetter(chars[i+1].r) &&
 				chars[i+1].originX-c.originX < c.size*0.02
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// endsOnHyphenAt reports whether the line ends, after the space sp, in a
+// hyphen set where the space stands. MuPDF 1.23 reads a word broken at the
+// line's end that way, where 1.28 reads a soft hyphen; the space moves the pen
+// nothing and the word is broken, not spaced.
+func endsOnHyphenAt(rest []stextChar, sp stextChar) bool {
+	for len(rest) > 0 && rest[len(rest)-1].r == ' ' {
+		rest = rest[:len(rest)-1]
+	}
+	if len(rest) != 1 || (rest[0].r != '-' && rest[0].r != '\u00ad') {
+		return false
+	}
+	return math.Abs(rest[0].originX-sp.originX) < sp.size*0.02
+}
+
+// dropRepeatedSpaces keeps one of two spaces set one after the other at the
+// same point. MuPDF 1.23 reports some spaces twice where 1.28 reports them
+// once; a second space where the first stands moves the pen nothing more.
+func dropRepeatedSpaces(chars []stextChar) []stextChar {
+	out := chars[:0:0]
+	for _, c := range chars {
+		if c.r == ' ' && len(out) > 0 {
+			prev := out[len(out)-1]
+			if prev.r == ' ' && math.Abs(prev.originX-c.originX) < c.size*0.02 && math.Abs(prev.baseline-c.baseline) < c.size*0.02 {
+				continue
+			}
 		}
 		out = append(out, c)
 	}

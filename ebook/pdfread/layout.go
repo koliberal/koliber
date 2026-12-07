@@ -399,6 +399,8 @@ type analysis struct {
 	textTop [2]float64
 
 	words map[string]int
+	// sorted is words in order, for finding the words a fragment begins.
+	sorted []string
 }
 
 func analyse(doc *pdfDocument, hints Hints, opts Options) *Book {
@@ -1684,9 +1686,12 @@ func (l *pdfLine) markedText() string {
 // two halves of one word: where the book has the word whole elsewhere, or
 // where neither half is a word the book uses on its own, as in "mby tëse".
 // Where one half is a word the book knows, and the two are never written as
-// one, the space stays, as does a space with a run of another type beside it, whose halves
-// cannot be read whole. On a page where such spaces are not rare, they are
-// how the page sets its word spaces, and all of them stay.
+// one, the space stays, as does a space with a run of another type beside
+// it, whose halves cannot be read whole. In a word broken at the line's end
+// the right half is a fragment: the space goes where the book has a word
+// that begins with both halves, and otherwise stays if the left half is a
+// word. On a page where such spaces are not rare, they are how the page sets
+// its word spaces, and all of them stay.
 func (a *analysis) mendStillSpaces() {
 	for _, p := range a.doc.Pages {
 		var spaces, still int
@@ -1698,7 +1703,7 @@ func (a *analysis) mendStillSpaces() {
 		}
 		keep := still*20 > spaces
 		for _, l := range p.Lines {
-			for _, s := range l.Spans {
+			for si, s := range l.Spans {
 				if len(s.Still) == 0 {
 					continue
 				}
@@ -1709,6 +1714,15 @@ func (a *analysis) mendStillSpaces() {
 					right := strings.ToLower(firstLetters(s.Text[at+1:]))
 					b.WriteString(s.Text[from:at])
 					from = at + 1
+					// A right half that runs into the hyphen ending the line is
+					// the start of a broken word, not a word: only the left
+					// half can say the space is one.
+					if si == len(l.Spans)-1 && hyphenated(s.Text[at+1:]) && !strings.ContainsRune(strings.TrimRight(s.Text[at+1:], " -\u00ad"), ' ') {
+						if keep || left == "" || (!a.wordBegins(left+right) && a.words[left] > 0) {
+							b.WriteByte(' ')
+						}
+						continue
+					}
 					if keep || left == "" || right == "" || (a.words[left+right] == 0 && (a.words[left] > 0 || a.words[right] > 0)) {
 						b.WriteByte(' ')
 					}
@@ -1718,6 +1732,19 @@ func (a *analysis) mendStillSpaces() {
 			}
 		}
 	}
+}
+
+// wordBegins reports whether the book writes a word that begins with prefix.
+func (a *analysis) wordBegins(prefix string) bool {
+	if a.sorted == nil {
+		a.sorted = make([]string, 0, len(a.words))
+		for w := range a.words {
+			a.sorted = append(a.sorted, w)
+		}
+		sort.Strings(a.sorted)
+	}
+	i := sort.SearchStrings(a.sorted, prefix)
+	return i < len(a.sorted) && strings.HasPrefix(a.sorted[i], prefix)
 }
 
 // lastLetters is the run of letters a text ends with, and firstLetters the

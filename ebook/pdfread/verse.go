@@ -2,6 +2,8 @@ package pdfread
 
 import (
 	"math"
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -285,4 +287,62 @@ func startsLowercase(text string) bool {
 		}
 	}
 	return false
+}
+
+// numberRe matches the number a numbered line opens with.
+var numberRe = regexp.MustCompile(`^\s*([0-9]{1,3})[.)]\s+`)
+
+// numberedItems reads a block of short lines as a numbered list when each line
+// opens with the number after the one before, three at least, and a line that
+// does not is the rest of an item that ran out of measure: a key or a set of
+// rules, which breaks its lines at the items, not a poem. Nil otherwise.
+func (r *reader) numberedItems(b *builder) []Block {
+	var groups [][]*pdfLine
+	var marks []string
+	next := 0
+	for i, l := range b.lines {
+		m := numberRe.FindStringSubmatch(l.Text())
+		if m == nil {
+			if i == 0 {
+				return nil
+			}
+			prev := b.lines[i-1]
+			left, right := r.measureOf(prev)
+			if prev.X1 < left+(right-left)*0.85 {
+				return nil
+			}
+			groups[len(groups)-1] = append(groups[len(groups)-1], l)
+			continue
+		}
+		n, _ := strconv.Atoi(m[1])
+		if i > 0 && n != next {
+			return nil
+		}
+		next = n + 1
+		groups = append(groups, []*pdfLine{l})
+		marks = append(marks, m[1])
+	}
+	if len(groups) < 3 {
+		return nil
+	}
+	items := make([]Block, 0, len(groups))
+	for i, g := range groups {
+		runs := r.runsOf(g)
+		mark := marks[i]
+		for len(runs) > 0 {
+			t := strings.TrimLeftFunc(runs[0].Text, unicode.IsSpace)
+			if mark != "" {
+				t = strings.TrimPrefix(t, mark)
+				mark = ""
+				t = strings.TrimLeftFunc(strings.TrimLeft(t, ".)"), unicode.IsSpace)
+			}
+			if t != "" {
+				runs[0].Text = t
+				break
+			}
+			runs = runs[1:]
+		}
+		items = append(items, Block{Kind: KindListItem, Ordered: true, Marker: marks[i], Runs: runs, Page: b.page})
+	}
+	return items
 }

@@ -3,6 +3,7 @@ package ebook
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -66,7 +67,7 @@ func convertPDFBook(book *pdfread.Book, meta Metadata) *Document {
 	var titles []string
 	for _, b := range book.Blocks {
 		if b.Kind == pdfread.KindHeading && b.Level == 1 {
-			titles = append(titles, InlineText(pdfInlines(plainRuns(b.Runs))))
+			titles = append(titles, InlineText(pdfInlines(titleRuns(b.Runs))))
 		}
 	}
 	p.partsByLabel = partsByLabel(titles)
@@ -195,7 +196,7 @@ func (p *pdfPlacer) flush() {
 
 func (p *pdfPlacer) place(blocks []pdfread.Block) {
 	for i, b := range blocks {
-		if (b.Kind != pdfread.KindListItem && p.list != nil) || (b.Kind != pdfread.KindVerse && p.verse != nil) {
+		if (p.list != nil && (b.Kind != pdfread.KindListItem || b.Ordered != p.list.Ordered)) || (b.Kind != pdfread.KindVerse && p.verse != nil) {
 			p.flush()
 		}
 		if b.Kind != pdfread.KindPrintLine {
@@ -224,7 +225,7 @@ func (p *pdfPlacer) place(blocks []pdfread.Block) {
 			p.printLine(b)
 
 		case pdfread.KindHeading:
-			title := pdfInlines(plainRuns(b.Runs))
+			title := pdfInlines(titleRuns(b.Runs))
 			switch {
 			case p.translating:
 				p.appendBlock(&Heading{Level: innerHeadingLevel(2), Content: title})
@@ -245,7 +246,7 @@ func (p *pdfPlacer) place(blocks []pdfread.Block) {
 			}
 
 		case pdfread.KindSubtitle:
-			content := p.inLanguage(pdfInlines(plainRuns(b.Runs)), b.Lang)
+			content := p.inLanguage(pdfInlines(titleRuns(b.Runs)), b.Lang)
 			if !p.attachSubtitle(content) {
 				p.anomalies = append(p.anomalies, MappingAnomaly{Code: "subtitle_without_title", Where: InlineText(content)})
 				p.appendBlock(&Paragraph{Content: content})
@@ -335,6 +336,9 @@ func (p *pdfPlacer) place(blocks []pdfread.Block) {
 		case pdfread.KindListItem:
 			if p.list == nil {
 				p.list = &List{Ordered: b.Ordered}
+				if b.Ordered {
+					p.list.Start, _ = strconv.Atoi(b.Marker)
+				}
 			}
 			p.list.Items = append(p.list.Items, []Block{&Paragraph{Content: pdfInlines(b.Runs)}})
 
@@ -393,7 +397,7 @@ func (p *pdfPlacer) translation(b pdfread.Block) {
 		p.startSection(SectionKindByID("chapter"), nil)
 	}
 	host, lang := p.current, p.lang
-	title := pdfInlines(plainRuns(b.Runs))
+	title := pdfInlines(titleRuns(b.Runs))
 	tr := &Section{Kind: host.Kind, Title: title, TitleText: InlineText(title), TranslationOf: host, Lang: b.Lang}
 	host.Children = append(host.Children, tr)
 	p.current = tr
@@ -452,7 +456,7 @@ func pdfInlines(runs []pdfread.Run) []Inline {
 		if r.Text == "" {
 			continue
 		}
-		if !r.Italic && !r.Bold && !r.Super {
+		if !r.Italic && !r.Bold && !r.Super && !r.SmallCaps {
 			out = append(out, &Text{Value: r.Text})
 			continue
 		}
@@ -467,6 +471,9 @@ func pdfInlines(runs []pdfread.Run) []Inline {
 			out = append(out, &Text{Value: lead})
 		}
 		var in Inline = &Text{Value: core}
+		if r.SmallCaps {
+			in = &Styled{Tag: "span", Class: "smallcaps", Content: []Inline{in}}
+		}
 		if r.Super {
 			in = &Styled{Tag: "sup", Content: []Inline{in}}
 		}
@@ -511,6 +518,21 @@ func plainRuns(runs []pdfread.Run) []pdfread.Run {
 			r.Bold = false
 		}
 		out[i] = r
+	}
+	return out
+}
+
+// titleRuns are the runs of a title as plainRuns gives them, with the
+// small capitals spelled as the capitals they print: in a title they are
+// display type, as its size is, and the title is cased as a title in
+// capitals is.
+func titleRuns(runs []pdfread.Run) []pdfread.Run {
+	out := append([]pdfread.Run(nil), plainRuns(runs)...)
+	for i, r := range out {
+		if r.SmallCaps {
+			out[i].Text = strings.ToUpper(r.Text)
+			out[i].SmallCaps = false
+		}
 	}
 	return out
 }

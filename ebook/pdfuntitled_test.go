@@ -103,3 +103,23 @@ func hasLineBreak(content []Inline) bool {
 	}
 	return false
 }
+
+// Small capitals are display capitals in a title and a style in the text.
+func TestPDFSmallCapitals(t *testing.T) {
+	book := &pdfread.Book{
+		Blocks: []pdfread.Block{
+			{Kind: pdfread.KindHeading, Level: 1, Runs: []pdfread.Run{{Text: "fjalët e vjetra", SmallCaps: true}}, Page: 7},
+			{Kind: pdfread.KindParagraph, Runs: []pdfread.Run{{Text: "Siç thotë "}, {Text: "a. kodra", SmallCaps: true}, {Text: "."}}, Page: 7},
+		},
+		Report: pdfread.Report{Pages: 10, Glyphs: 900, TextPages: 1, TextStart: 7},
+	}
+	doc := convertPDFBook(book, Metadata{Title: "Libri", Languages: []string{"sq"}})
+	if got := InlineText(doc.Sections[0].Title); got != "FJALËT E VJETRA" {
+		t.Fatalf("title %q", got)
+	}
+	p := doc.Sections[0].Blocks[0].(*Paragraph)
+	sc, ok := p.Content[1].(*Styled)
+	if !ok || sc.Class != "smallcaps" || InlineText(sc.Content) != "a. kodra" {
+		t.Fatalf("content %#v", p.Content)
+	}
+}

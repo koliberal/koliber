@@ -321,12 +321,23 @@ func (ev *casingEvidence) recaseRun(run []cell, opens, afterName bool) bool {
 				run[k].r = unicode.ToLower(run[k].r)
 			}
 		}
+		finalSigma(run)
 		return (ti > 0 && ti >= lo) || (afterName && up+ti+lo == 0)
 	default:
 		for k := range run {
 			run[k].r = unicode.ToLower(run[k].r)
 		}
+		finalSigma(run)
 		return false
+	}
+}
+
+// finalSigma writes the sigma that ends a Greek word in lowercase as the
+// final form: "ΝΙΚΟΛΑΟΣ" is "Νικολαος", where a lowercasing one letter at a
+// time gives "Σεφερησ".
+func finalSigma(run []cell) {
+	if n := len(run); n >= 2 && run[n-1].r == 'σ' {
+		run[n-1].r = 'ς'
 	}
 }
 

@@ -148,6 +148,7 @@ func (r *reader) readStream(pages []*pdfPage, parity int) []Block {
 	saved := r.blocks
 	r.blocks = nil
 	r.lastPage = 0
+	r.versePage = false
 	for _, p := range pages {
 		if p.Number%2 == parity {
 			r.readPage(p)
@@ -161,15 +162,26 @@ func (r *reader) readStream(pages []*pdfPage, parity int) []Block {
 }
 
 // markUntitledPieces marks the start of a piece that has no title: prose
-// that opens a page after verse is not the poem going on, but a new text,
-// like a note on the author after the last poem.
+// that opens a page after a poem is not the poem going on, but a new text,
+// like a note on the author after the last poem. A poem is verse under its
+// own title; verse set inside prose, as examples are, is the prose's.
 func markUntitledPieces(blocks []Block) {
 	for i := 1; i < len(blocks); i++ {
 		b := &blocks[i]
-		if b.pageTop && b.Kind == KindParagraph && blocks[i-1].Kind == KindVerse {
+		if b.pageTop && b.Kind == KindParagraph && blocks[i-1].Kind == KindVerse && underTitle(blocks[:i]) {
 			b.StartsDivision = true
 		}
 	}
+}
+
+// underTitle reports whether the verse that ends blocks stands directly
+// under a title, its stanzas parted by nothing but breaks.
+func underTitle(blocks []Block) bool {
+	i := len(blocks) - 1
+	for i >= 0 && (blocks[i].Kind == KindVerse || blocks[i].Kind == KindBreak) {
+		i--
+	}
+	return i < 0 || blocks[i].Kind == KindHeading
 }
 
 // piece is a run of blocks from one title, or one untitled opening, to the

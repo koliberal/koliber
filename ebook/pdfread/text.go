@@ -109,6 +109,9 @@ type pdfSpan struct {
 	// Super is set for a run set smaller and above the baseline of the line
 	// it sits in: a note reference, or an ordinal suffix.
 	Super bool
+	// SmallCaps is set for a run in a small capitals face, whose lowercase
+	// letters print as capitals.
+	SmallCaps bool
 	// Still are the byte offsets in Text of the spaces that move the pen
 	// nothing, which may not be spaces at all: mendStillSpaces decides.
 	Still    []int
@@ -226,6 +229,9 @@ type stextChar struct {
 	size                float64
 	// still marks a space that moves the pen nothing: see dropPhantomSpaces.
 	still bool
+	// quad is the glyph's four corners as MuPDF reports them, kept for
+	// turnLine.
+	quad []float64
 }
 
 // parseStext reads MuPDF's structured text XML.
@@ -243,6 +249,7 @@ func parseStext(r io.Reader) (*pdfDocument, error) {
 	var lineChars []stextChar
 	var curFont string
 	var curSize float64
+	var lineDir, lineBox []float64
 	var rawLines [][]stextChar
 
 	for {
@@ -263,6 +270,8 @@ func parseStext(r io.Reader) (*pdfDocument, error) {
 				rawLines = nil
 			case "line":
 				lineChars = lineChars[:0]
+				lineDir = attrFloats(attrValue(t, "dir"))
+				lineBox = attrFloats(attrValue(t, "bbox"))
 			case "font":
 				curFont = stripSubsetTag(attrValue(t, "name"))
 				curSize = attrFloat(t, "size")
@@ -286,7 +295,9 @@ func parseStext(r io.Reader) (*pdfDocument, error) {
 			switch t.Name.Local {
 			case "line":
 				if len(lineChars) > 0 {
-					rawLines = append(rawLines, append([]stextChar(nil), lineChars...))
+					chars := append([]stextChar(nil), lineChars...)
+					turnLine(chars, lineDir, lineBox)
+					rawLines = append(rawLines, chars)
 				}
 			case "page":
 				if page != nil {
@@ -427,6 +438,7 @@ func readStextChar(t xml.StartElement, font string, size float64) (stextChar, bo
 	q := attrFloats(attrValue(t, "quad"))
 	c := stextChar{r: r, font: font, size: size}
 	if len(q) == 8 {
+		c.quad = q
 		c.x0 = math.Min(q[0], q[4])
 		c.x1 = math.Max(q[2], q[6])
 		c.top = math.Min(q[1], q[3])
@@ -440,6 +452,52 @@ func readStextChar(t xml.StartElement, font string, size float64) (stextChar, bo
 		c.baseline = c.bottom
 	}
 	return c, true
+}
+
+// turnLine sets a line printed at an angle, as a title run up the side of its
+// page, as the horizontal line it reads as. Everything after this reads lines
+// across the page: a line run upwards has every glyph at one x, so its spaces
+// would move the pen nothing and its words run together. The line is turned
+// about its own box, which keeps every distance between its glyphs, and is
+// set from the box's top left corner.
+func turnLine(chars []stextChar, dir, box []float64) {
+	if len(dir) != 2 || len(box) != 4 {
+		return
+	}
+	dx, dy := dir[0], dir[1]
+	if dx > 0.999 && math.Abs(dy) < 0.001 {
+		return
+	}
+	along := func(x, y float64) float64 { return x*dx + y*dy }
+	across := func(x, y float64) float64 { return y*dx - x*dy }
+	corners := func(c stextChar) [][2]float64 {
+		if len(c.quad) == 8 {
+			q := c.quad
+			return [][2]float64{{q[0], q[1]}, {q[2], q[3]}, {q[4], q[5]}, {q[6], q[7]}}
+		}
+		return [][2]float64{{c.x0, c.top}, {c.x1, c.top}, {c.x0, c.bottom}, {c.x1, c.bottom}}
+	}
+	aMin, pMin := math.Inf(1), math.Inf(1)
+	for _, c := range chars {
+		for _, k := range corners(c) {
+			aMin = math.Min(aMin, along(k[0], k[1]))
+			pMin = math.Min(pMin, across(k[0], k[1]))
+		}
+	}
+	for i := range chars {
+		c := &chars[i]
+		a0, a1, p0, p1 := math.Inf(1), math.Inf(-1), math.Inf(1), math.Inf(-1)
+		for _, k := range corners(*c) {
+			a, p := along(k[0], k[1]), across(k[0], k[1])
+			a0, a1 = math.Min(a0, a), math.Max(a1, a)
+			p0, p1 = math.Min(p0, p), math.Max(p1, p)
+		}
+		ox, oy := c.originX, c.baseline
+		c.x0, c.x1 = box[0]+a0-aMin, box[0]+a1-aMin
+		c.top, c.bottom = box[1]+p0-pMin, box[1]+p1-pMin
+		c.originX, c.baseline = box[0]+along(ox, oy)-aMin, box[1]+across(ox, oy)-pMin
+		c.quad = nil
+	}
 }
 
 // stripSubsetTag removes the six-letter tag a PDF puts before an embedded
@@ -503,6 +561,21 @@ func isItalicFace(font string) bool {
 }
 
 var italicAbbrev = regexp.MustCompile(`It(?:[A-Z0-9]|$)`)
+
+// isSmallCapsFace reports whether a face is a small capitals cut, named so
+// after its style: "JansonSSi-SC700", "MinionPro-RegularSC",
+// "AGaramond-SmallCaps". Such a face prints its lowercase letters as
+// capitals.
+func isSmallCapsFace(font string) bool {
+	if !strings.ContainsAny(font, "-,") {
+		return false
+	}
+	style := faceStyle(font)
+	f := strings.ToLower(style)
+	return strings.Contains(f, "smallcap") || strings.Contains(f, "smcp") || smallCapsAbbrev.MatchString(style)
+}
+
+var smallCapsAbbrev = regexp.MustCompile(`(?:^|[a-z])SC(?:[0-9]|$)`)
 
 // faceStyle is the part of a PostScript name after the family:
 // "TimesNewRomanPS-BoldItalicMT" gives "BoldItalicMT". A name with no style
@@ -713,8 +786,9 @@ func linesFromChars(chars []stextChar) []*pdfLine {
 			span = &pdfSpan{
 				Font: c.font, Size: c.size,
 				Bold: isBoldFace(c.font), Italic: isItalicFace(c.font),
-				Super: super,
-				X0:    c.x0, X1: c.x1, Top: c.top, Bottom: c.bottom,
+				SmallCaps: isSmallCapsFace(c.font),
+				Super:     super,
+				X0:        c.x0, X1: c.x1, Top: c.top, Bottom: c.bottom,
 				Baseline: c.baseline,
 			}
 		}

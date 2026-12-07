@@ -238,3 +238,68 @@ func TestDetectLanguage(t *testing.T) {
 		t.Errorf("one language to choose from must not choose, got %q", got)
 	}
 }
+
+// Prose that opens a page after examples set as verse in a chapter's prose
+// goes on with the chapter.
+func TestProseAfterVerseInProseGoesOn(t *testing.T) {
+	p1 := newPage(1).at(60).heading(18, "BookAntiqua", "Kapitulli", true).prose(6)
+	p1.run(false, "Poeti shkroi tre sonete, i fundit prej të cilëve thotë si vijon:")
+	p1.y += pitch
+	p1.verseLines(left+15,
+		"Në mbrëmjen time prej udhëtari",
+		"me shallin e vjetër mbi supe",
+		"do të rrija gjatë pranë dritares,",
+		"me një mik që s’flet kurrë për vete")
+	p2 := newPage(2).at(60)
+	for _, s := range prefaceSq[:8] {
+		p2.run(false, s)
+	}
+	b := analyse(book(p1, p2, newPage(3).at(60).prose(20)), Hints{Languages: []string{"sq"}}, Options{})
+	if !strings.Contains(kinds(b), "verse") {
+		t.Fatalf("no verse: %s", kinds(b))
+	}
+	for _, bl := range b.Blocks {
+		if bl.StartsDivision {
+			t.Fatalf("p%d %s starts a division (%s)", bl.Page, bl.Kind, kinds(b))
+		}
+	}
+}
+
+// A page of a poem with too few lines at the verse's pitch to tell goes on
+// with the verse of the page before it.
+func TestSparseVersePageGoesOn(t *testing.T) {
+	p1 := newPage(2).poem("SKELA", []string{"Në skelën e vjetër", "larg nga qyteti i ri", "një varkë, dy", "bashkë", "presin", "erën"})
+	p2 := newPage(3).at(60)
+	p2.verseLines(left, "III.")
+	p2.y += pitch * 1.5
+	p2.verseLines(left, "Netët e dimrit bëhen të gjata")
+	p2.y += pitch * 1.5
+	p2.verseLines(left, "Të paktën sot", "Heshtje")
+	p2.y += pitch * 1.5
+	p2.verseLines(left, "Qyteti zgjohet ngadalë")
+	b := analyse(book(newPage(1).at(60).prose(20), p1, p2, newPage(4).at(60).heading(18, "BookAntiqua", "Shënime", true).prose(20)), Hints{Languages: []string{"sq"}}, Options{})
+	for _, bl := range b.Blocks {
+		if bl.Page == 3 && bl.Kind != KindVerse && bl.Kind != KindBreak {
+			t.Fatalf("page 3 has %s: %s", bl.Kind, kinds(b))
+		}
+	}
+}
+
+func TestNumberedLinesAreAList(t *testing.T) {
+	p := newPage(2).poem("RREGULLAT", []string{"1. ujit lulet në mëngjes", "2. mbyll derën", "3. fik dritën", "4. lër çelësat te dera e oborrit", "5. ushqe macen", "6. hap postën", "7. pastro ballkonin e madh", "8. shkruaj çdo shpenzim"})
+	b := analyse(book(preface(1, "PARATHËNIE", prefaceSq...), p, newPage(3).poem("SA SHPEJT",
+		[]string{"Sa shpejt u tret veli i kaltër", "në kohën që na shtang", "në skelete nusesh"},
+		[]string{"dhe pastaj heshtja", "si një dimër i gjatë", "në sytë e tu"})), Hints{}, Options{})
+	var marks []string
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindVerse && bl.Page == 2 {
+			t.Fatalf("numbered lines read as verse: %s", kinds(b))
+		}
+		if bl.Kind == KindListItem && bl.Ordered {
+			marks = append(marks, bl.Marker+" "+bl.Runs[0].Text)
+		}
+	}
+	if len(marks) != 8 || marks[0] != "1 ujit lulet në mëngjes" || marks[7] != "8 shkruaj çdo shpenzim" {
+		t.Fatalf("items %q: %s", marks, kinds(b))
+	}
+}

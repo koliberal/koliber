@@ -30,6 +30,8 @@ func TestRecasingSetsCapitalsAsASentence(t *testing.T) {
 	}{
 		{"HYRJE", "Hyrje"},
 		{"INTERVISTA", "Intervista"},
+		// A Greek word ends in the final sigma.
+		{"ΚΩΣΤΑΣ ΝΙΚΟΛΑΟΣ, ΑΣ", "Κωστας νικολαος, ας"},
 		// Acronyms the text writes in capitals keep them.
 		{"SHQIPËRIA DHE NATO", "Shqipëria dhe NATO"},
 		{"CIA NË TIRANË", "CIA në tiranë"},

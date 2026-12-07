@@ -109,6 +109,9 @@ type Run struct {
 	Bold   bool
 	// Super is a raised run that is not a note reference.
 	Super bool
+	// SmallCaps is a run in small capitals, its letters as the text has
+	// them, mostly lowercase.
+	SmallCaps bool
 	// Note is the number of the note this run refers to, one based. Zero
 	// for ordinary text. A note reference carries no text of its own.
 	Note int
@@ -298,11 +301,56 @@ func keyOf(s *pdfSpan) styleKey {
 // set in the size of its capitals: "KREU I PARË" whose K is 18 points and the
 // rest 14 is a line of 18-point type, as a heading in capitals of 18 points.
 func lineKey(l *pdfLine) styleKey {
-	k := keyOf(l.mainSpan())
+	main := l.mainSpan()
+	if a := asideOf(l); a != nil && a == main {
+		for _, s := range l.Spans {
+			if s != a && !s.Super && strings.TrimSpace(s.Text) != "" {
+				main = s
+				break
+			}
+		}
+	}
+	k := keyOf(main)
 	if size := smallCapsSize(l); size > 0 {
 		k.size = math.Round(size*2) / 2
 	}
 	return k
+}
+
+// asideOf is the span of a line that is an aside set smaller than the rest
+// of it, a parenthesis after a name, "PETRO LIKA (Petrit Lika)",
+// or nil. However many letters it holds, the line is set in the style of
+// the rest.
+func asideOf(l *pdfLine) *pdfSpan {
+	var aside *pdfSpan
+	larger := false
+	for _, s := range l.Spans {
+		t := strings.TrimSpace(s.Text)
+		if s.Super || t == "" {
+			continue
+		}
+		if strings.HasPrefix(t, "(") && strings.HasSuffix(t, ")") || strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+			if aside != nil {
+				return nil
+			}
+			aside = s
+		}
+	}
+	if aside == nil {
+		return nil
+	}
+	for _, s := range l.Spans {
+		if s != aside && !s.Super && strings.TrimSpace(s.Text) != "" {
+			if s.Size <= aside.Size {
+				return nil
+			}
+			larger = true
+		}
+	}
+	if !larger {
+		return nil
+	}
+	return aside
 }
 
 // smallCapsSize is the size of a line's capitals when the line is set in
@@ -385,6 +433,9 @@ type analysis struct {
 	headingLevel map[styleKey]int
 	// companion marks styles that only appear under another heading.
 	companion map[styleKey]bool
+	// titleFaces are the styles a book sets nothing but its titles in: see
+	// findTitleFaces.
+	titleFaces map[styleKey]bool
 
 	// furniture marks removed lines.
 	furniture map[*pdfLine]bool
@@ -429,6 +480,7 @@ func analyse(doc *pdfDocument, hints Hints, opts Options) *Book {
 	a.findPictureLabels()
 	a.excludePrintPages()
 	sort.Slice(a.rep.Kept, func(i, j int) bool { return a.rep.Kept[i].Page < a.rep.Kept[j].Page })
+	a.findTitleFaces()
 	a.findHeadingStyles()
 	a.findSpaceBreaks()
 	a.countWords()
@@ -961,6 +1013,9 @@ func allBold(l *pdfLine) bool {
 func (a *analysis) findHeadingStyles() {
 	type stat struct {
 		count, opens, follows int
+		// placed counts the lines that are titles by their place on the
+		// page.
+		placed int
 	}
 	stats := map[styleKey]*stat{}
 	for _, p := range a.doc.Pages {
@@ -977,7 +1032,7 @@ func (a *analysis) findHeadingStyles() {
 				continue
 			}
 			k := lineKey(l)
-			if prevKey != nil && a.sameHeadingStyle(*prevKey, k) {
+			if prevKey != nil && a.sameHeadingStyle(*prevKey, k) && a.headingGoesOn(p, lines[i-1], l) {
 				// The second line of a heading set on two lines.
 				continue
 			}
@@ -989,6 +1044,9 @@ func (a *analysis) findHeadingStyles() {
 			s.count++
 			if first {
 				s.opens++
+			}
+			if a.positionalTitle(p, lines, i) {
+				s.placed++
 			}
 			if prevKey != nil {
 				s.follows++
@@ -1040,6 +1098,11 @@ func (a *analysis) findHeadingStyles() {
 	}
 	for i, k := range keys {
 		switch {
+		case i < chapter && k.size < a.bodySize*1.12 && stats[k].placed == 0:
+			// A heading at the text's size, set in the text rather than as a
+			// title on its page, is no grander than a chapter title set
+			// small: a heading inside a chapter.
+			a.headingLevel[k] = 2
 		case i < chapter:
 			// Larger than the chapter title. A part when it recurs; a
 			// single larger heading is a chapter set more grandly.
@@ -1070,8 +1133,12 @@ func (a *analysis) findHeadingStyles() {
 // and no test of size or weight would find them. A title over two lines, or
 // a title and its translation, is two such lines one under the other. A
 // page of such lines, a list of names, is no title: a title takes four
-// lines at most.
+// lines at most. A line in a style that sets nothing but titles is a title
+// wherever it stands apart.
 func (a *analysis) positionalTitle(p *pdfPage, lines []*pdfLine, i int) bool {
+	if a.titleInFace(lines, i) {
+		return true
+	}
 	for j := 0; j <= i; j++ {
 		if !a.titleShaped(p, lines[j]) {
 			return false
@@ -1085,32 +1152,125 @@ func (a *analysis) positionalTitle(p *pdfPage, lines []*pdfLine, i int) bool {
 			}
 			continue
 		}
-		return next.Baseline-lines[j-1].Baseline >= a.pitch*1.8
+		if next.Baseline-lines[j-1].Baseline >= a.pitch*1.8 {
+			return true
+		}
+		// A subtitle set close under the title, centred as it is, with the
+		// space under it.
+		return a.centred(p, next) && (j+1 == len(lines) || lines[j+1].Baseline-next.Baseline >= a.pitch*1.8)
 	}
 	return len(lines) <= 4
+}
+
+// centred reports whether a line is set on the middle of the measure, in
+// from both its edges.
+func (a *analysis) centred(p *pdfPage, l *pdfLine) bool {
+	left, right := a.measure(p)
+	return math.Abs((l.X0+l.X1)/2-(left+right)/2) <= a.bodySize*0.8 && l.X0 >= left+a.bodySize
+}
+
+// findTitleFaces finds the styles a book sets only its titles in, however
+// near the text's size and weight: a collection of poems heads each poem
+// with its title in a sans face over serif verse. Such a style sets a line
+// or a few with space above them, most at the top of a page, on three pages
+// or more, and never a line run on from the text.
+func (a *analysis) findTitleFaces() {
+	type stat struct{ opens, apart, within int }
+	stats := map[styleKey]*stat{}
+	for _, p := range a.doc.Pages {
+		if a.excluded[p.Number] != "" {
+			continue
+		}
+		lines := a.contentLines(p)
+		for i := 0; i < len(lines); {
+			k := lineKey(lines[i])
+			j := i + 1
+			for j < len(lines) && lineKey(lines[j]) == k && !a.apartAbove(lines, j) {
+				j++
+			}
+			if !sameFamily(k.family, a.body.family) {
+				s := stats[k]
+				if s == nil {
+					s = &stat{}
+					stats[k] = s
+				}
+				switch {
+				case j-i > 3 || !a.apartAbove(lines, i):
+					s.within++
+				case i == 0:
+					s.opens++
+				default:
+					s.apart++
+				}
+			}
+			i = j
+		}
+	}
+	a.titleFaces = map[styleKey]bool{}
+	for k, s := range stats {
+		if s.opens >= 3 && s.within == 0 && s.opens*2 >= s.opens+s.apart {
+			a.titleFaces[k] = true
+		}
+	}
+}
+
+// apartAbove reports whether a line opens its page or has space above it.
+func (a *analysis) apartAbove(lines []*pdfLine, i int) bool {
+	return i == 0 || lines[i].Baseline-lines[i-1].Baseline >= a.pitch*1.8
+}
+
+// titleInFace reports whether a line is a title set in a style that sets
+// nothing but titles: one of the lines of such a style that stand together
+// with space above them.
+func (a *analysis) titleInFace(lines []*pdfLine, i int) bool {
+	k := lineKey(lines[i])
+	if !a.titleFaces[k] {
+		return false
+	}
+	for i > 0 && lineKey(lines[i-1]) == k && !a.apartAbove(lines, i) {
+		i--
+	}
+	return a.apartAbove(lines, i)
 }
 
 // titleShaped reports whether a line looks like a display title: centred,
 // short, in capitals or an ornament alone.
 func (a *analysis) titleShaped(p *pdfPage, l *pdfLine) bool {
-	left, right := a.measure(p)
 	text := strings.TrimSpace(l.Text())
 	if text == "" || utf8.RuneCountInString(text) > 80 {
 		return false
 	}
-	if math.Abs((l.X0+l.X1)/2-(left+right)/2) > a.bodySize*0.8 || l.X0 < left+a.bodySize {
+	if !a.centred(p, l) {
 		return false
 	}
 	hasLetter := false
-	for _, r := range text {
-		if unicode.IsLetter(r) {
-			hasLetter = true
-			if unicode.IsLower(r) {
-				return false
+	for _, s := range l.Spans {
+		for _, r := range s.Text {
+			if unicode.IsLetter(r) {
+				hasLetter = true
+				if unicode.IsLower(r) && !s.SmallCaps {
+					return false
+				}
 			}
 		}
 	}
 	return hasLetter || breakRe.MatchString(text)
+}
+
+// headingGoesOn reports whether a heading's line goes on in the line of its
+// style under it. A title centred on its page is broken where the setting
+// chose, and so is one that runs across most of the measure. A short
+// heading set from the edge goes on unless the line under it opens a title
+// of its own: a capital beginning a line in mixed case, a section's title
+// over the first of its subsections'.
+func (a *analysis) headingGoesOn(p *pdfPage, l, next *pdfLine) bool {
+	left, right := a.measure(p)
+	if a.centred(p, l) || l.X1-l.X0 >= (right-left)*0.6 {
+		return true
+	}
+	text := strings.TrimSpace(next.Text())
+	first, _ := utf8.DecodeRuneInString(text)
+	return !unicode.IsUpper(first) || strings.ToUpper(text) == text
 }
 
 // sameHeadingStyle reports whether two lines belong to one heading set over
@@ -1129,8 +1289,15 @@ func (a *analysis) standsApart(lines []*pdfLine, i int) bool {
 		return true
 	}
 	// A bold line at text size is a heading only with space above it, or
-	// at the top of the page, and when it does not run on into text.
-	above := i == 0 || l.Baseline-lines[i-1].Baseline > a.pitch*1.4
+	// at the top of the page, and when it does not run on into text. A
+	// heading stacked under another, a section's title over its first
+	// subsection's, has the space above the one it is set under.
+	j := i
+	for j > 0 && lines[j].Baseline-lines[j-1].Baseline <= a.pitch*1.4 && lines[j-1].page != nil &&
+		a.headingCandidate(lines[j-1].page, lines[j-1]) {
+		j--
+	}
+	above := j == 0 || lines[j].Baseline-lines[j-1].Baseline > a.pitch*1.4
 	return above && !a.labelsPassage(lines, i)
 }
 
@@ -1312,20 +1479,28 @@ func (a *analysis) frontNotice() int {
 }
 
 // namesTitleAndAuthor reports whether lines set the book's title and one of
-// its authors' names, each as a line of its own. Accents are not compared, so
-// "Kenzaburô Ôé" on the page is the "Kenzaburō Ōe" typed into the form.
+// its authors' names, each apart from the rest. A long title may run over
+// lines of its own, "DEKALOGU I NJË" over "LAGJEJE TIRANASE". Accents are not
+// compared, so "Kenzaburô Ôé" on the page is the "Kenzaburō Ōe" typed into
+// the form.
 func (a *analysis) namesTitleAndAuthor(lines []*pdfLine) bool {
 	title := bare(a.hints.Title)
 	if title == "" || len(a.hints.Authors) == 0 {
 		return false
 	}
 	hasTitle, hasAuthor := false, false
-	for _, l := range lines {
+	for i, l := range lines {
 		t := bare(l.Text())
 		if t == "" {
 			continue
 		}
-		if t == title {
+		run := ""
+		for _, m := range lines[i:] {
+			if run += bare(m.Text()); len(run) >= len(title) {
+				break
+			}
+		}
+		if run == title {
 			hasTitle = true
 		}
 		for _, au := range a.hints.Authors {

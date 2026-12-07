@@ -44,7 +44,7 @@ func textLine(x, baseline, size float64, font, text string) *pdfLine {
 	w := float64(len([]rune(text))) * advance * size / 10
 	s := &pdfSpan{
 		Text: text, Font: font, Size: size,
-		Bold: isBoldFace(font), Italic: isItalicFace(font),
+		Bold: isBoldFace(font), Italic: isItalicFace(font), SmallCaps: isSmallCapsFace(font),
 		X0: x, X1: x + w, Top: baseline - size*0.75, Bottom: baseline + size*0.2, Baseline: baseline,
 	}
 	l := &pdfLine{Spans: []*pdfSpan{s}}
@@ -438,5 +438,175 @@ func TestPrintPagesKept(t *testing.T) {
 		if got.page != w.page || got.text != w.text || got.align != w.align || got.gap != w.gap || got.scale < w.scale-0.01 || got.scale > w.scale+0.01 {
 			t.Errorf("line %d = %+v, want %+v", i, got, w)
 		}
+	}
+}
+
+// A title page set from the left edge, its long title run over two lines.
+func TestTitleRunOverLinesNamesTheTitlePage(t *testing.T) {
+	title := newPage(1).at(80)
+	title.heading(20, "Palatino", "AUTORI", false)
+	title.heading(28, "Palatino-Bold", "LIBRI I GJATË", false)
+	title.heading(28, "Palatino-Bold", "I PROVËS", false)
+	title.heading(17, "Palatino", "NËNTITULL I SHKURTËR", false)
+	copyright := newPage(2).at(300).line(textLine(150, 300, 9, "Garamond", "ISBN 978-9928-183-77-4")).line(textLine(150, 312, 9, "Garamond", "© Botuesi, 2026"))
+	ch := newPage(3).at(160).heading(18, "BookAntiqua", "Hyrje", true)
+	filler(ch, 6)
+	ch2 := newPage(4).at(160).heading(18, "BookAntiqua", "Kapitulli i dytë", true)
+	filler(ch2, 6)
+	b := analyse(book(title, copyright, ch, ch2), Hints{Title: "Libri i gjatë i provës", Authors: []string{"Autori"}}, Options{})
+	reasons := map[int]string{}
+	for _, e := range b.Report.Excluded {
+		reasons[e.Page] = e.Reason
+	}
+	if reasons[1] != ExcludedTitle {
+		t.Fatalf("excluded = %+v", b.Report.Excluded)
+	}
+	if got := kinds(b); !strings.HasPrefix(got, "h1 p") {
+		t.Fatalf("got %s", got)
+	}
+}
+
+// Poems titled in a sans face at the verse's size, flush left at the top of
+// each page with space under the title, or under a subtitle.
+func TestTitlesInAFaceOfTheirOwn(t *testing.T) {
+	var pages []*page
+	for i, title := range []string{"Fillimet", "Algoritmi", "Rënia", "Vrima"} {
+		p := newPage(i + 1).at(60)
+		p.line(textLine(left, 60, 10, "SansSerif", title))
+		if i == 1 {
+			// A subtitle in the verse's face, set close under the title.
+			p.line(textLine(left, 73, 10, "Janson", "[një shënim]"))
+		}
+		p.at(100)
+		for n := 0; n < 8; n++ {
+			p.line(textLine(left, p.y, 10, "Janson", fmt.Sprintf("varg %d i poezisë %d,", n, i)))
+		}
+		pages = append(pages, p)
+	}
+	b := analyse(book(pages...), Hints{}, Options{})
+	h := 0
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading {
+			h++
+		}
+	}
+	if h != 4 {
+		t.Fatalf("%d headings, want 4: %s", h, kinds(b))
+	}
+}
+
+// A chapter titled in small capitals, set smaller than the text and centred,
+// with a subtitle close under it; a poem quoted in the text titled in bold
+// at the text's size heads no chapter.
+func TestSmallTitleWithSubtitle(t *testing.T) {
+	var pages []*page
+	for i, title := range []string{"HYRJE", "KAPITULLI TJETËR", "I FUNDIT"} {
+		p := newPage(2*i + 1).at(60)
+		w := float64(len([]rune(title))) * advance * 0.9
+		p.line(textLine((left+right)/2-w/2, 60, 9, "Garamond", title))
+		if i == 2 {
+			sub := "(shkruar për këtë botim)"
+			w := float64(len([]rune(sub))) * advance
+			p.line(textLine((left+right)/2-w/2, 73, 10, "Garamond", sub))
+		}
+		p.at(120).prose(8)
+		if i == 1 {
+			p.y += pitch * 2
+			p.line(textLine(left+15, p.y, 10, "Garamond-Bold", "Mëngjes"))
+			p.y += pitch
+			p.line(textLine(left+15, p.y, 10, "Garamond", "Si gur i ftohtë në dorë,"))
+			p.line(textLine(left+15, p.y, 10, "Garamond", "U fsheh hëna pas reve."))
+			p.y += pitch
+			p.prose(3)
+		}
+		pages = append(pages, p, newPage(2*i+2).at(60).prose(20))
+	}
+	b := analyse(book(pages...), Hints{}, Options{})
+	var got []string
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading {
+			got = append(got, fmt.Sprintf("%d %s", bl.Level, bl.Text()))
+		}
+	}
+	want := []string{"1 HYRJE", "1 KAPITULLI TJETËR", "2 Mëngjes", "1 I FUNDIT"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("headings %q, want %q", got, want)
+	}
+}
+
+// Chapter titles set in a small capitals face, which prints lowercase
+// letters as capitals, centred over the text.
+func TestSmallCapitalsTitle(t *testing.T) {
+	var pages []*page
+	for i, title := range []string{"hyrje", "fonetika", "morfologjia"} {
+		p := newPage(2*i + 1).at(60)
+		w := float64(len([]rune(title))) * advance * 0.9
+		p.line(textLine((left+right)/2-w/2, 60, 9, "Janson-SC700", title))
+		p.at(120).prose(8)
+		pages = append(pages, p, newPage(2*i+2).at(60).prose(20))
+	}
+	b := analyse(book(pages...), Hints{}, Options{})
+	var got []string
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading {
+			got = append(got, bl.Text())
+			if len(bl.Runs) != 1 || !bl.Runs[0].SmallCaps {
+				t.Fatalf("runs %+v", bl.Runs)
+			}
+		}
+	}
+	if strings.Join(got, "|") != "hyrje|fonetika|morfologjia" {
+		t.Fatalf("headings %q", got)
+	}
+}
+
+// A section's title stacked over its first subsection's, both in bold at the
+// text's size and set at the edge, are two headings.
+func TestStackedHeadingsAtTheEdge(t *testing.T) {
+	p := newPage(1).at(60).prose(6)
+	p.y += pitch * 2
+	p.line(textLine(left+15, p.y, 10, "Garamond-Bold", "Zgjedhimi vepror"))
+	p.line(textLine(left+15, p.y, 10, "Garamond-Bold", "Mënyra dëftore"))
+	p.line(textLine(left+15, p.y, 10, "Garamond-Bold", "Koha e tashme"))
+	p.y += pitch
+	p.prose(6)
+	b := analyse(book(p, newPage(2).at(60).prose(20), newPage(3).at(60).prose(20)), Hints{}, Options{})
+	var got []string
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading || bl.Kind == KindSubtitle {
+			got = append(got, fmt.Sprintf("%d %s", bl.Kind, bl.Text()))
+		}
+	}
+	want := []string{"1 Zgjedhimi vepror", "1 Mënyra dëftore", "1 Koha e tashme"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q (%s)", got, kinds(b))
+	}
+}
+
+// A parenthesis set smaller after a name does not set the name's style.
+func TestAsideSetSmallerKeepsTheLinesStyle(t *testing.T) {
+	l := textLine(left, 100, 16, "Iowan-Bold", "PETRO LIKA ")
+	aside := textLine(l.X1, 100, 13, "Iowan-Bold", "(Petrit Lika)")
+	joinLine(l, aside)
+	if k := lineKey(l); k.size != 16 {
+		t.Fatalf("style %+v", k)
+	}
+	plain := textLine(left, 120, 12, "Iowan", "Një varg i gjatë (me një shënim)")
+	if k := lineKey(plain); k.size != 12 {
+		t.Fatalf("style %+v", k)
+	}
+}
+
+// Verse alone on a page before the text, its source in italic under it, is
+// an epigraph, set flush as the text is.
+func TestVerseWithItsSourceIsAnEpigraph(t *testing.T) {
+	ep := newPage(1).at(120)
+	ep.verseLines(left, "The lamps go dark along the quay,", "And every window turns to stone,", "The tide forgets the names of ships,", "And I walk home alone.")
+	ep.y += pitch
+	ep.line(textLine(right-80, ep.y, 10, "Garamond-Italic", "John Marrow"))
+	ch := newPage(2).at(160).heading(18, "BookAntiqua", "Hyrje", true).prose(8)
+	b := analyse(book(ep, ch, newPage(3).at(60).prose(20)), Hints{}, Options{})
+	if b.Blocks[0].Role != RoleEpigraph || b.Blocks[1].Kind != KindSignature {
+		t.Fatalf("got %s, role %d", kinds(b), b.Blocks[0].Role)
 	}
 }

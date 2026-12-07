@@ -261,3 +261,63 @@ func TestLigatureTwinIsNotPrintedTwice(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A title run up the side of its page: every glyph stands at one x, and the
+// spaces, which move the pen up the page, must still part the words.
+func TestLineRunUpThePageReadsAcross(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><document><page id="page1" width="400" height="600"><block>`)
+	b.WriteString(`<line bbox="270 200 300 260" wmode="0" dir="0 -1"><font name="Garamond-Bold" size="30">`)
+	y := 260.0
+	for _, r := range "Dy fjalë" {
+		adv := 8.0
+		if r == ' ' {
+			adv = 9
+		}
+		left, right := 270.0, 290.0
+		if r == ' ' {
+			left = right
+		}
+		b.WriteString(`<char quad="` + ftoa(left) + " " + ftoa(y) + " " + ftoa(left) + " " + ftoa(y-adv) + " " +
+			ftoa(right) + " " + ftoa(y) + " " + ftoa(right) + " " + ftoa(y-adv) +
+			`" x="290" y="` + ftoa(y) + `" c="` + string(r) + `"/>`)
+		y -= adv
+	}
+	b.WriteString(`</font></line></block></page></document>`)
+	doc, err := parseStext(strings.NewReader(b.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(doc.Pages[0].Lines); n != 1 {
+		t.Fatalf("%d lines, want 1", n)
+	}
+	l := doc.Pages[0].Lines[0]
+	if got := l.Text(); got != "Dy fjalë" {
+		t.Fatalf("got %q", got)
+	}
+	for _, s := range l.Spans {
+		if len(s.Still) > 0 {
+			t.Fatalf("space read as still: %v", s.Still)
+		}
+	}
+	if l.X0 != 270 || l.Baseline != 220 {
+		t.Fatalf("line at x %v baseline %v, want 270 and 220", l.X0, l.Baseline)
+	}
+}
+
+func TestSmallCapsFaceNames(t *testing.T) {
+	for font, want := range map[string]bool{
+		"JansonSSi-SC700":        true,
+		"MinionPro-RegularSC":    true,
+		"MinionPro-BoldSC":       true,
+		"AGaramond-SmallCaps":    true,
+		"Garamond-Script":        false,
+		"Garamond-Disc":          false,
+		"TimesNewRomanPS-BoldMT": false,
+		"ABCSC":                  false,
+	} {
+		if got := isSmallCapsFace(font); got != want {
+			t.Errorf("%s: %v, want %v", font, got, want)
+		}
+	}
+}

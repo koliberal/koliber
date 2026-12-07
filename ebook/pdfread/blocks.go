@@ -131,6 +131,23 @@ func (a *analysis) readBlocks() ([]Block, []Note) {
 	return r.blocks, r.notes
 }
 
+// versePageGoesOn reports whether a page after a page of verse goes on with
+// the poem: no title opens it, and every line stops well short of the
+// measure, as verse does. A few lines of a poem, spaced out, are too few to
+// tell verse by its line pitch.
+func (r *reader) versePageGoesOn(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*tableRun) bool {
+	if len(lines) < 2 || len(tables) > 0 {
+		return false
+	}
+	_, right := r.measure(p)
+	for i, l := range lines {
+		if r.headingCandidate(p, l) || r.positionalTitle(p, lines, i) || !r.isTextLine(l) || l.inkEnd() > right-r.bodySize*4 {
+			return false
+		}
+	}
+	return true
+}
+
 // readPage reads one page's text into blocks.
 func (r *reader) readPage(p *pdfPage) {
 	body, noteLines := r.splitNotes(p)
@@ -147,7 +164,7 @@ func (r *reader) readPage(p *pdfPage) {
 		body = body[n:]
 		tables = r.findTables(p, body)
 	}
-	r.versePage = r.isVersePage(p, body, tables)
+	r.versePage = r.isVersePage(p, body, tables) || r.versePage && r.versePageGoesOn(p, body, tables)
 	r.verseLines = nil
 	if !r.versePage {
 		r.verseLines = r.quotedVerse(p, body, tables)
@@ -503,7 +520,8 @@ func (r *reader) line(p *pdfPage, l *pdfLine, lines []*pdfLine) {
 			kind = KindSubtitle
 		}
 		if r.cur != nil && (r.cur.kind == KindHeading || r.cur.kind == KindSubtitle) && r.sameHeadingStyle(r.cur.key, lineKey(l)) &&
-			r.cur.lastPage == p && l.Baseline-r.cur.lines[len(r.cur.lines)-1].Baseline < r.lineSize(l)*2 {
+			r.cur.lastPage == p && l.Baseline-r.cur.lines[len(r.cur.lines)-1].Baseline < r.lineSize(l)*2 &&
+			r.headingGoesOn(p, r.cur.lines[len(r.cur.lines)-1], l) {
 			r.cur.lines = append(r.cur.lines, l)
 			return
 		}
@@ -807,6 +825,12 @@ func (r *reader) close() {
 		}
 		r.emit(Block{Kind: KindListItem, Marker: marker, Runs: runs, Page: b.page})
 	case KindVerse:
+		if items := r.numberedItems(b); items != nil {
+			for _, it := range items {
+				r.emit(it)
+			}
+			return
+		}
 		r.emit(r.verseBlock(b))
 	case KindHeading:
 		runs := r.runsOf(b.lines)
@@ -817,7 +841,7 @@ func (r *reader) close() {
 		if level >= 2 && r.sunkOpening(b) {
 			level = 1
 		}
-		r.emit(Block{Kind: KindHeading, Level: level, Runs: runs, Page: b.page, style: b.key})
+		r.emit(Block{Kind: KindHeading, Level: level, Runs: runs, Page: b.page, style: b.key, Centered: r.centred(b.lines[0].page, b.lines[0])})
 	default:
 		r.emit(Block{Kind: b.kind, Level: b.level, Runs: r.runsOf(b.lines), Page: b.page, style: b.key, Continued: b.continued})
 	}
@@ -895,7 +919,7 @@ func (r *reader) runsOf(lines []*pdfLine) []Run {
 	var runs []Run
 	add := func(run Run) {
 		if n := len(runs); n > 0 && runs[n-1].Italic == run.Italic && runs[n-1].Bold == run.Bold &&
-			runs[n-1].Super == run.Super && runs[n-1].Note == 0 && run.Note == 0 && !run.Super {
+			runs[n-1].SmallCaps == run.SmallCaps && runs[n-1].Super == run.Super && runs[n-1].Note == 0 && run.Note == 0 && !run.Super {
 			runs[n-1].Text += run.Text
 			return
 		}
@@ -913,7 +937,7 @@ func (r *reader) runsOf(lines []*pdfLine) []Run {
 			if text == "" {
 				continue
 			}
-			add(Run{Text: text, Italic: s.Italic, Bold: s.Bold, Super: s.Super})
+			add(Run{Text: text, Italic: s.Italic, Bold: s.Bold, SmallCaps: s.SmallCaps, Super: s.Super})
 		}
 		if i+1 < len(lines) {
 			r.joinLines(&runs, lines[i+1])
@@ -1385,8 +1409,9 @@ func (r *reader) openingEpigraph(p *pdfPage, lines []*pdfLine) int {
 //
 // An epigraph is a quotation and its source: the last line is set to the
 // right, or in italic under roman, or opens with a dash, and the text above
-// it is a quotation or is set apart from the measure. It may be set larger
-// than the text. A dedication is running text with no heading.
+// it is a quotation, is set apart from the measure, or is verse, broken
+// where its author broke it. It may be set larger than the text. A
+// dedication is running text with no heading.
 func (r *reader) displayPage(p *pdfPage, lines []*pdfLine) bool {
 	// A display page is mostly empty: a few lines, never a page of text. A
 	// picture with a line under it is a figure and its caption.
@@ -1405,7 +1430,7 @@ func (r *reader) displayPage(p *pdfPage, lines []*pdfLine) bool {
 		strings.HasPrefix(lastText, "—") || strings.HasPrefix(lastText, "–") || strings.HasPrefix(lastText, "-"))
 	if attributed {
 		quote := lines[:len(lines)-1]
-		set := r.looksLikeQuotation(quote) || cls == clsRight
+		set := r.looksLikeQuotation(quote) || cls == clsRight || r.authorsBreaks(p, quote)
 		for _, l := range quote {
 			if c := r.classify(p, l); c == clsCentered || c == clsInset || l.mainSpan().Italic {
 				set = true
@@ -1588,11 +1613,13 @@ func (r *reader) foldSubtitles() {
 			continue
 		}
 		next := &r.blocks[i+1]
-		// Two titles in one style set together on one page, with nothing
-		// between them, are one title and the line under it: a part's name
-		// and its translation, or a title and a subtitle set alike.
+		// Two titles in one style set together and centred on one page,
+		// with nothing between them, are one title and the line under it: a
+		// part's name and its translation, or a title and a subtitle set
+		// alike. Headings stacked at the edge are a section's and its first
+		// subsection's.
 		if r.blocks[i].Kind == KindHeading && next.Kind == KindHeading && next.Level == r.blocks[i].Level &&
-			next.style == r.blocks[i].style && next.Page == r.blocks[i].Page {
+			next.style == r.blocks[i].style && next.Page == r.blocks[i].Page && r.blocks[i].Centered && next.Centered {
 			next.Kind = KindSubtitle
 			continue
 		}

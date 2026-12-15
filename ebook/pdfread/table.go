@@ -112,26 +112,13 @@ func columnBounds(lines []*pdfLine, size float64) []float64 {
 type box struct{ a, b float64 }
 
 // wordBoxes approximates where a line's words sit. A span is cut at its
-// spaces in proportion to the characters on either side, which is close
-// enough to keep a word on the right side of a column gap.
+// spaces in proportion to the characters on either side, using its ink bounds
+// when known so trailing spaces do not skew word positions across a gutter.
 func wordBoxes(l *pdfLine) []box {
 	var out []box
 	for _, s := range l.Spans {
-		text := []rune(s.Text)
-		if len(text) == 0 {
-			continue
-		}
-		per := (s.X1 - s.X0) / float64(len(text))
-		start := -1
-		for i := 0; i <= len(text); i++ {
-			space := i == len(text) || text[i] == ' '
-			if !space && start < 0 {
-				start = i
-			}
-			if space && start >= 0 {
-				out = append(out, box{s.X0 + float64(start)*per, s.X0 + float64(i)*per})
-				start = -1
-			}
+		for _, w := range splitSpanWords(s) {
+			out = append(out, box{w.a, w.b})
 		}
 	}
 	return out
@@ -139,7 +126,8 @@ func wordBoxes(l *pdfLine) []box {
 
 // tableBlock builds the table: one row per line, each word in the column
 // whose band it falls in. A line whose first column is empty and that sits
-// close under the line before is the second line of that row's cells.
+// close under the line before is the second line of that row's cells, as is
+// a wrapped continuation in the first column alone under a multi-column row.
 func (r *reader) tableBlock(p *pdfPage, t *tableRun) Block {
 	ncol := len(t.bounds) + 1
 	colOf := func(x float64) int {
@@ -149,12 +137,23 @@ func (r *reader) tableBlock(p *pdfPage, t *tableRun) Block {
 		}
 		return c
 	}
+	filledCols := func(cells [][]Run) int {
+		n := 0
+		for _, c := range cells {
+			if len(c) > 0 {
+				n++
+			}
+		}
+		return n
+	}
 	var rows [][][]Run
 	var rowBold []bool
 	var prev *pdfLine
+	var prevCol0End float64
 	for _, l := range t.lines {
 		cells := make([][]Run, ncol)
 		bold := true
+		col0End := 0.0
 		for _, s := range l.Spans {
 			if strings.TrimSpace(s.Text) == "" {
 				continue
@@ -166,11 +165,23 @@ func (r *reader) tableBlock(p *pdfPage, t *tableRun) Block {
 			// runs were joined; split it at its spaces.
 			for _, w := range splitSpanWords(s) {
 				c := colOf((w.a + w.b) / 2)
+				if c == 0 && w.b > col0End {
+					col0End = w.b
+				}
 				cells[c] = appendWord(cells[c], Run{Text: w.text, Italic: s.Italic, Bold: s.Bold, Super: s.Super})
 			}
 		}
-		continuation := prev != nil && len(cells[0]) == 0 && len(rows) > 0 &&
-			l.Baseline-prev.Baseline < r.pitch*1.3
+		sameRow := prev != nil && len(rows) > 0 && l.Baseline-prev.Baseline < r.pitch*1.3
+		continuation := sameRow && len(cells[0]) == 0
+		if !continuation && sameRow && l.Baseline-prev.Baseline >= 0.5 &&
+			len(cells[0]) > 0 && filledCols(cells) == 1 && filledCols(rows[len(rows)-1]) >= 2 {
+			prevCol0Text := runsText(rows[len(rows)-1][0])
+			col0Text := runsText(cells[0])
+			if startsLowercase(col0Text) || hyphenated(prevCol0Text) ||
+				(len(t.bounds) > 0 && prevCol0End >= t.bounds[0]-r.bodySize*2 && !textEndsSentence(prevCol0Text)) {
+				continuation = true
+			}
+		}
 		if continuation {
 			last := rows[len(rows)-1]
 			for c := range cells {
@@ -178,9 +189,13 @@ func (r *reader) tableBlock(p *pdfPage, t *tableRun) Block {
 					last[c] = appendWord(last[c], w)
 				}
 			}
+			if col0End > 0 {
+				prevCol0End = col0End
+			}
 		} else {
 			rows = append(rows, cells)
 			rowBold = append(rowBold, bold)
+			prevCol0End = col0End
 		}
 		prev = l
 	}
@@ -198,11 +213,17 @@ type word struct {
 }
 
 func splitSpanWords(s *pdfSpan) []word {
-	text := []rune(s.Text)
+	raw := s.Text
+	x0, x1 := s.X0, s.X1
+	if s.InkX1 > 0 && s.InkX0 > 0 {
+		raw = strings.TrimSpace(raw)
+		x0, x1 = s.InkX0, s.InkX1
+	}
+	text := []rune(raw)
 	if len(text) == 0 {
 		return nil
 	}
-	per := (s.X1 - s.X0) / float64(len(text))
+	per := (x1 - x0) / float64(len(text))
 	var out []word
 	start := -1
 	for i := 0; i <= len(text); i++ {
@@ -211,7 +232,7 @@ func splitSpanWords(s *pdfSpan) []word {
 			start = i
 		}
 		if space && start >= 0 {
-			out = append(out, word{text: string(text[start:i]), a: s.X0 + float64(start)*per, b: s.X0 + float64(i)*per})
+			out = append(out, word{text: string(text[start:i]), a: x0 + float64(start)*per, b: x0 + float64(i)*per})
 			start = -1
 		}
 	}

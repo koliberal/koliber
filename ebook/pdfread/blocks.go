@@ -79,7 +79,9 @@ type reader struct {
 	versePage bool
 	// verseLines are the lines of verse quoted in a page of prose.
 	verseLines map[*pdfLine]bool
-	foot       [2]float64
+	// captions marks lines already taken as a figure's caption.
+	captions map[*pdfLine]bool
+	foot     [2]float64
 	// lastPage is the page of the last block emitted, so the first block
 	// of each page can be told.
 	lastPage int
@@ -93,7 +95,7 @@ type noteRef struct {
 }
 
 func (a *analysis) readBlocks() ([]Block, []Note) {
-	r := &reader{analysis: a}
+	r := &reader{analysis: a, captions: map[*pdfLine]bool{}}
 	r.indent = r.paragraphIndent()
 	r.findChapterTop()
 	var pages, keptBefore, keptAfter []*pdfPage
@@ -650,9 +652,8 @@ func (r *reader) continues(p *pdfPage, l *pdfLine) bool {
 		return !r.wrapEnds(last, right, l)
 	}
 	edge, _ := r.textEdge(r.cur.lastPage)
-	text := strings.TrimSpace(last.Text())
-	full := last.X1 >= edge-r.bodySize*1.2
-	return full || strings.HasSuffix(text, "-")
+	full := last.inkEnd() >= edge-r.bodySize*1.2
+	return full || hyphenated(last.Text())
 }
 
 // raggedFlush reports whether a page sets its text ragged right in a book
@@ -680,12 +681,18 @@ func (r *reader) wrapEnds(last *pdfLine, right float64, next *pdfLine) bool {
 	return last.inkEnd()+space+w < right
 }
 
+// isHyphenRune reports whether r is a hyphen that can break a word at the end
+// of a line: ASCII hyphen-minus, soft hyphen, or Unicode hyphen.
+func isHyphenRune(r rune) bool {
+	return r == '-' || r == '\u00ad' || r == '\u2010'
+}
+
 // hyphenated reports whether a line ends in a word broken by a hyphen, not in
 // a dash set after a space.
 func hyphenated(text string) bool {
 	t := []rune(strings.TrimRight(text, " "))
 	n := len(t)
-	return n >= 2 && (t[n-1] == '-' || t[n-1] == '\u00ad') && unicode.IsLetter(t[n-2])
+	return n >= 2 && isHyphenRune(t[n-1]) && unicode.IsLetter(t[n-2])
 }
 
 // startsParagraph reports whether a running-text line begins a new paragraph
@@ -720,7 +727,7 @@ func (r *reader) startsParagraph(p *pdfPage, l *pdfLine, left, right float64) bo
 		return r.wrapEnds(last, right, l)
 	}
 	edge, justified := r.textEdge(r.cur.lastPage)
-	short := last.X1 < edge-r.bodySize*1.5 && !strings.HasSuffix(strings.TrimSpace(last.Text()), "-")
+	short := last.inkEnd() < edge-r.bodySize*1.5 && !hyphenated(last.Text())
 	return short && (r.justified || indent || justified)
 }
 
@@ -926,6 +933,10 @@ func (r *reader) runsOf(lines []*pdfLine) []Run {
 		runs = append(runs, run)
 	}
 	for i, l := range lines {
+		page := 0
+		if l.page != nil {
+			page = l.page.Number
+		}
 		for j, s := range l.Spans {
 			text := s.Text
 			if j == len(l.Spans)-1 {
@@ -937,7 +948,7 @@ func (r *reader) runsOf(lines []*pdfLine) []Run {
 			if text == "" {
 				continue
 			}
-			add(Run{Text: text, Italic: s.Italic, Bold: s.Bold, SmallCaps: s.SmallCaps, Super: s.Super})
+			add(Run{Text: text, Italic: s.Italic, Bold: s.Bold, SmallCaps: s.SmallCaps, Super: s.Super, page: page})
 		}
 		if i+1 < len(lines) {
 			r.joinLines(&runs, lines[i+1])
@@ -965,13 +976,14 @@ func (r *reader) joinLines(runs *[]Run, next *pdfLine) {
 	nextText := strings.TrimLeftFunc(next.Text(), unicode.IsSpace)
 	first, _ := utf8.DecodeRuneInString(nextText)
 	t := last.Text
-	if (strings.HasSuffix(t, "-") || strings.HasSuffix(t, "­")) && unicode.IsLower(first) {
-		trimmed := strings.TrimSuffix(strings.TrimSuffix(t, "-"), "­")
+	lastRune, lastSize := utf8.DecodeLastRuneInString(t)
+	if isHyphenRune(lastRune) {
+		trimmed := t[:len(t)-lastSize]
 		before, _ := utf8.DecodeLastRuneInString(trimmed)
-		if unicode.IsLetter(before) {
+		if unicode.IsLetter(before) && (unicode.IsLower(first) || (unicode.IsUpper(first) && unicode.IsUpper(before))) {
 			leftWord := lastWord(trimmed)
 			rightWord := firstWord(nextText)
-			if r.keepHyphen(leftWord, rightWord) && !strings.HasSuffix(t, "­") {
+			if lastRune != '\u00ad' && r.keepHyphen(leftWord, rightWord) {
 				return
 			}
 			last.Text = trimmed
@@ -1006,7 +1018,7 @@ func (r *reader) keepHyphen(left, right string) bool {
 	if hyphenStem != wholeStem {
 		return hyphenStem > wholeStem
 	}
-	if keptByOrthography(left, right) {
+	if r.keptByOrthography(left, right) {
 		return true
 	}
 	r.rep.UncertainHyphens = append(r.rep.UncertainHyphens, left+"-"+right)
@@ -1016,12 +1028,20 @@ func (r *reader) keepHyphen(left, right string) bool {
 // keptByOrthography covers the hyphens Albanian spelling requires, which a
 // book may use only once: an inflection on an abbreviation (BE-ja, SHBA-të),
 // on a foreign name (Pašić-it, Hitler-i), and the prefix ish- (ish-ministri).
-func keptByOrthography(left, right string) bool {
-	if utf8.RuneCountInString(left) >= 2 && left == strings.ToUpper(left) && strings.ToUpper(left) != strings.ToLower(left) {
+func (r *reader) keptByOrthography(left, right string) bool {
+	rightFirst, _ := utf8.DecodeRuneInString(right)
+	if utf8.RuneCountInString(left) >= 2 && left == strings.ToUpper(left) && strings.ToUpper(left) != strings.ToLower(left) && unicode.IsLower(rightFirst) {
 		return true
 	}
 	first, _ := utf8.DecodeRuneInString(left)
-	if unicode.IsUpper(first) && albanianSuffixes[strings.ToLower(right)] {
+	if unicode.IsUpper(first) && unicode.IsLower(rightFirst) && albanianSuffixes[strings.ToLower(right)] {
+		// An incomplete stem of an ordinary word that appears in other forms
+		// in the book (e.g. "Karrig-ja" at the start of a sentence alongside
+		// "karrige") is a broken word, not a foreign proper name.
+		low := strings.ToLower(left)
+		if utf8.RuneCountInString(low) >= 3 && r.words[low] == 0 && r.stems(low) > 0 {
+			return false
+		}
 		return true
 	}
 	return strings.EqualFold(left, "ish")
@@ -1117,7 +1137,7 @@ func (r *reader) splitNotes(p *pdfPage) ([]*pdfLine, []*pdfLine) {
 	zone := lines[cut:]
 	// The zone must start with a note's mark, or carry on a note from the
 	// page before that broke off inside a sentence.
-	if noteLabel(zone[0]) == "" && !r.noteRunsOn(p) {
+	if !r.validNoteStart(p, lines[:cut], zone[0]) && !r.noteRunsOn(p) {
 		return lines, nil
 	}
 	// And it must stand below the text with some air: further below the
@@ -1162,6 +1182,51 @@ func noteLabel(l *pdfLine) string {
 	return ""
 }
 
+// validNoteStart reports whether the first line of a small-type zone at the
+// foot of a page genuinely opens a footnote rather than a date or attribution
+// that happens to start with a number (e.g. "12 mars 1990").
+func (r *reader) validNoteStart(p *pdfPage, body []*pdfLine, first *pdfLine) bool {
+	label := noteLabel(first)
+	if label == "" {
+		return false
+	}
+	if len(first.Spans) > 0 && first.Spans[0].Super {
+		return true
+	}
+	n, err := strconv.Atoi(label)
+	if err != nil {
+		// Symbol mark (*, †, ‡, §).
+		return true
+	}
+	if n == 1 {
+		return true
+	}
+	if len(r.notes) > 0 {
+		if prev, err := strconv.Atoi(noteKey(r.notes[len(r.notes)-1].Label)); err == nil && n == prev+1 {
+			return true
+		}
+	}
+	if hasSuperRef(body, label) {
+		return true
+	}
+	if p.Number >= 2 {
+		return hasSuperRef(r.contentLines(r.doc.Pages[p.Number-2]), label)
+	}
+	return false
+}
+
+func hasSuperRef(lines []*pdfLine, label string) bool {
+	want := noteKey(label)
+	for _, l := range lines {
+		for _, s := range l.Spans {
+			if s.Super && noteKey(strings.TrimSpace(s.Text)) == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (r *reader) readNotes(p *pdfPage, lines []*pdfLine) {
 	var cur *Note
 	var curLines []*pdfLine
@@ -1172,10 +1237,12 @@ func (r *reader) readNotes(p *pdfPage, lines []*pdfLine) {
 		runs := r.runsOf(curLines)
 		stripNoteMark(runs, cur.Label)
 		if cur.Number == 0 {
-			// A continuation of the last note on the page before.
+			// A continuation of the last note on the page before: join with
+			// joinLines so a word broken across the page break is mended.
 			last := &r.notes[len(r.notes)-1]
-			if n := len(last.Paras); n > 0 {
-				last.Paras[n-1] = append(append(last.Paras[n-1], Run{Text: " "}), runs...)
+			if n := len(last.Paras); n > 0 && len(curLines) > 0 {
+				r.joinLines(&last.Paras[n-1], curLines[0])
+				last.Paras[n-1] = mergeRuns(append(last.Paras[n-1], runs...))
 			}
 		} else {
 			cur.Paras = [][]Run{runs}
@@ -1236,7 +1303,11 @@ func (r *reader) wireNotes() {
 			return
 		}
 		label := strings.TrimSpace(run.Text)
-		n := r.findNote(label, b.Page, used)
+		page := b.Page
+		if run.page > 0 {
+			page = run.page
+		}
+		n := r.findNote(label, page, used)
 		if n < 0 {
 			return
 		}
@@ -1490,7 +1561,7 @@ func (r *reader) authorsBreaks(p *pdfPage, lines []*pdfLine) bool {
 	_, right := r.measure(p)
 	for i, l := range lines[:len(lines)-1] {
 		text := strings.TrimSpace(l.Text())
-		if l.X1 > right-r.bodySize*2 || strings.HasSuffix(text, "-") {
+		if l.inkEnd() > right-r.bodySize*2 || hyphenated(text) {
 			return false
 		}
 		next, _ := utf8.DecodeRuneInString(strings.TrimLeftFunc(lines[i+1].Text(), func(c rune) bool { return !unicode.IsLetter(c) }))
@@ -1514,6 +1585,9 @@ func (r *reader) figure(p *pdfPage, img *pdfImage, lines []*pdfLine) {
 		Width: img.X1 - img.X0, Height: img.Y1 - img.Y0,
 	}}
 	if cap := r.captionLines(p, img, lines); len(cap) > 0 {
+		for _, l := range cap {
+			r.captions[l] = true
+		}
 		b.Caption = r.runsOf(cap)
 	}
 	r.emit(b)
@@ -1535,7 +1609,7 @@ func (r *reader) resumes(p *pdfPage, l *pdfLine) bool {
 		return false
 	}
 	edge, _ := r.textEdge(cut.lastPage)
-	return hyphenated(last.Text()) || last.X1 >= edge-r.bodySize*1.2
+	return hyphenated(last.Text()) || last.inkEnd() >= edge-r.bodySize*1.2
 }
 
 // captionLines are the lines set directly under a picture, in a style other
@@ -1567,22 +1641,7 @@ func (r *reader) captionLines(p *pdfPage, img *pdfImage, lines []*pdfLine) []*pd
 
 // isCaption reports whether a line was already taken as a picture's caption.
 func (r *reader) isCaption(l *pdfLine) bool {
-	n := len(r.blocks)
-	if n == 0 || r.blocks[n-1].Kind != KindFigure {
-		return false
-	}
-	return captionHasLine(r.blocks[n-1].Caption, l)
-}
-
-func captionHasLine(caption []Run, l *pdfLine) bool {
-	if len(caption) == 0 {
-		return false
-	}
-	var b strings.Builder
-	for _, c := range caption {
-		b.WriteString(c.Text)
-	}
-	return strings.Contains(collapseSpaces(b.String()), collapseSpaces(strings.TrimSpace(l.Text())))
+	return r.captions[l]
 }
 
 // Finishing.
@@ -1680,7 +1739,7 @@ func runsText(runs []Run) string {
 func mergeRuns(runs []Run) []Run {
 	var out []Run
 	for _, r := range runs {
-		if n := len(out); n > 0 && out[n-1].Italic == r.Italic && out[n-1].Bold == r.Bold && !out[n-1].Super && !r.Super && out[n-1].Note == 0 && r.Note == 0 {
+		if n := len(out); n > 0 && out[n-1].Italic == r.Italic && out[n-1].Bold == r.Bold && out[n-1].SmallCaps == r.SmallCaps && !out[n-1].Super && !r.Super && out[n-1].Note == 0 && r.Note == 0 {
 			out[n-1].Text += r.Text
 			continue
 		}

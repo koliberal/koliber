@@ -21,7 +21,7 @@ import (
 var stopwords = map[string][]string{
 	"sq": {"të", "në", "dhe", "që", "një", "për", "nga", "është", "janë", "ishte", "si", "nuk", "më", "ka", "kur", "se", "ai", "ajo", "unë", "ti", "tij", "saj", "edhe", "por", "mbi", "pas", "tek", "ku", "kjo", "ky", "u", "e"},
 	"en": {"the", "and", "of", "to", "in", "is", "was", "that", "with", "for", "you", "it", "he", "she", "his", "her", "my", "your", "are", "were", "on", "at", "by", "this", "from", "not", "but", "have", "had", "which", "when", "there", "their", "an"},
-	"it": {"il", "lo", "la", "gli", "le", "di", "che", "non", "per", "una", "sono", "della", "del", "nel", "con", "come", "anche", "più"},
+	"it": {"il", "lo", "la", "gli", "le", "di", "che", "non", "per", "una", "sono", "della", "del", "nel", "con", "come", "anche", "più", "e", "si", "se"},
 	"fr": {"le", "la", "les", "des", "du", "et", "est", "une", "que", "qui", "dans", "pour", "pas", "sur", "avec", "ce", "il", "elle", "nous", "vous"},
 	"de": {"der", "die", "das", "und", "ist", "nicht", "ein", "eine", "zu", "den", "mit", "sich", "auf", "für", "von", "dem", "auch", "es"},
 }
@@ -45,14 +45,29 @@ func detectLanguage(text string, langs []string) string {
 		return !unicode.IsLetter(r) && r != '\''
 	})
 	sets := map[string]map[string]bool{}
+	wordLangs := map[string]int{}
+	letterLangs := map[rune]int{}
 	for _, l := range langs {
 		set := map[string]bool{}
 		for _, w := range stopwords[base(l)] {
-			set[w] = true
+			if !set[w] {
+				set[w] = true
+				wordLangs[w]++
+			}
 		}
 		sets[l] = set
+		seen := map[rune]bool{}
+		for _, r := range letters[base(l)] {
+			if !seen[r] {
+				seen[r] = true
+				letterLangs[r]++
+			}
+		}
 	}
 	for _, w := range words {
+		if wordLangs[w] != 1 {
+			continue
+		}
 		for _, l := range langs {
 			if sets[l][w] {
 				score[l]++
@@ -62,6 +77,9 @@ func detectLanguage(text string, langs []string) string {
 	lower := strings.ToLower(text)
 	for _, l := range langs {
 		for _, r := range letters[base(l)] {
+			if letterLangs[r] != 1 {
+				continue
+			}
 			score[l] += 0.5 * float64(strings.Count(lower, string(r)))
 		}
 		if base(l) == "el" {

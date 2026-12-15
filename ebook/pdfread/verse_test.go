@@ -237,6 +237,20 @@ func TestDetectLanguage(t *testing.T) {
 	if got := detectLanguage("the and of", []string{"sq"}); got != "" {
 		t.Errorf("one language to choose from must not choose, got %q", got)
 	}
+	// Shared stopwords ("e", "si", "se" between sq and it; "la", "le", "il",
+	// "une" between it and fr) must not skew detection toward the wrong side.
+	if got := detectLanguage("Marco si ferma e guarda se piove", []string{"sq", "it"}); got == "sq" {
+		t.Errorf("sq vs it (shared words only) = %q, must not pick sq", got)
+	}
+	if got := detectLanguage("Marco si ferma e guarda se la luna brilla nel porto", []string{"sq", "it"}); got != "it" {
+		t.Errorf("sq vs it = %q, want it", got)
+	}
+	if got := detectLanguage("Il vento della sera porta una luce nel porto", []string{"it", "fr"}); got != "it" {
+		t.Errorf("it vs fr = %q, want it", got)
+	}
+	if got := detectLanguage("Le vent du soir porte une lumière dans le port", []string{"it", "fr"}); got != "fr" {
+		t.Errorf("it vs fr (fr text) = %q, want fr", got)
+	}
 }
 
 // Prose that opens a page after examples set as verse in a chapter's prose

@@ -41,6 +41,10 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 			break
 		}
 	}
+	maxGap := r.pitch * 1.3
+	if r.paraGap > r.pitch+0.5 && r.paraGap-0.5 < maxGap {
+		maxGap = r.paraGap - 0.5
+	}
 	pairs, early := 0, 0
 	ends := map[float64]int{}
 	for i := 0; i+1 < len(lines); i++ {
@@ -52,7 +56,7 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 		if tables[a] != nil || tables[b] != nil {
 			continue
 		}
-		if gap := b.Baseline - a.Baseline; gap < r.lineSize(a)*0.5 || gap > r.pitch*1.3 {
+		if gap := b.Baseline - a.Baseline; gap < r.lineSize(a)*0.5 || gap > maxGap {
 			continue
 		}
 		// A line at the paragraph indent opens a paragraph. Lines of
@@ -63,6 +67,11 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 		// or a page set in as a whole that is not dialogue.
 		if r.indent > 0 && math.Abs(b.X0-(left+r.indent)) < 1.2 &&
 			(math.Abs(a.X0-b.X0) >= 1.2 || !(startsLowercase(b.Text()) || setIn && !opensSpeech(b.Text()))) {
+			continue
+		}
+		// In a justified prose book with flush-left paragraphs, speech lines
+		// opening after a completed sentence are dialogue, not verse.
+		if r.indent == 0 && r.justified && !setIn && opensSpeech(b.Text()) && textEndsSentence(a.Text()) {
 			continue
 		}
 		pairs++
@@ -265,7 +274,7 @@ func (r *reader) turnedOver(prev, l *pdfLine) bool {
 	t := strings.TrimSpace(prev.Text())
 	next := strings.TrimLeftFunc(l.Text(), unicode.IsSpace)
 	first, _ := utf8.DecodeRuneInString(next)
-	return strings.HasSuffix(t, "-") && unicode.IsLower(first)
+	return hyphenated(t) && unicode.IsLower(first)
 }
 
 // measureOf is the measure of the page a line sits on.

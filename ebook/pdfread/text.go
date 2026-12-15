@@ -641,10 +641,16 @@ func attachDropCaps(lines []*pdfLine) []*pdfLine {
 		}
 		letter := l.Spans[0]
 		text := strings.TrimSpace(letter.Text)
-		if letter.Super || text == "" || utf8.RuneCountInString(text) > 2 {
+		if letter.Super || text == "" || utf8.RuneCountInString(text) > 3 {
 			continue
 		}
-		if r, _ := utf8.DecodeRuneInString(text); !unicode.IsLetter(r) {
+		// A drop cap is a letter, optionally preceded by an opening quote or
+		// dialogue dash (e.g. "“P" or "— N").
+		core := strings.TrimLeft(text, "“”\"«»‘’„—–- ")
+		if core == "" || utf8.RuneCountInString(core) > 2 {
+			continue
+		}
+		if r, _ := utf8.DecodeRuneInString(core); !unicode.IsLetter(r) {
 			continue
 		}
 		// The lines beside the letter: above its baseline, below its top,
@@ -736,7 +742,7 @@ func endsOnHyphenAt(rest []stextChar, sp stextChar) bool {
 	for len(rest) > 0 && rest[len(rest)-1].r == ' ' {
 		rest = rest[:len(rest)-1]
 	}
-	if len(rest) != 1 || (rest[0].r != '-' && rest[0].r != '\u00ad') {
+	if len(rest) != 1 || (rest[0].r != '-' && rest[0].r != '\u00ad' && rest[0].r != '\u2010') {
 		return false
 	}
 	return math.Abs(rest[0].originX-sp.originX) < sp.size*0.02
@@ -781,6 +787,15 @@ func linesFromChars(chars []stextChar) []*pdfLine {
 	mainSize := dominantSize(chars)
 	for _, c := range chars {
 		super := c.size < mainSize*0.85 && c.baseline < base-c.size*0.2 && c.r != ' '
+		wideGap := c.r != ' ' && span != nil && span.InkX1 > 0 && c.x0-span.InkX1 > mainSize*1.2
+		if wideGap {
+			prevEnd := span.InkX1
+			if s := b.String(); s != "" && !strings.HasSuffix(s, " ") {
+				b.WriteByte(' ')
+			}
+			flush()
+			line.Gaps = append(line.Gaps, gap{X0: prevEnd, X1: c.x0})
+		}
 		if span == nil || span.Font != c.font || math.Abs(span.Size-c.size) > 0.05 || span.Super != super {
 			flush()
 			span = &pdfSpan{

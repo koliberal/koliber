@@ -610,3 +610,531 @@ func TestVerseWithItsSourceIsAnEpigraph(t *testing.T) {
 		t.Fatalf("got %s, role %d", kinds(b), b.Blocks[0].Role)
 	}
 }
+
+// A dialogue-heavy novel sets more indented one-line paragraphs than wrapped
+// continuation lines, and often carries a small space between paragraphs. Its
+// left margin is still where wrapped lines begin, its running text is still
+// justified, no page is read as verse, and a nearly full one-line paragraph
+// does not run into the next.
+func TestShortParagraphFictionIsNotReadAsVerse(t *testing.T) {
+	dialoguePage := func(num int, title string) *page {
+		p := newPage(num)
+		if title != "" {
+			p.heading(18, "Garamond-Bold", title, true)
+		}
+		short := func(s string) {
+			p.lines = append(p.lines, textLine(left+15, p.y, 10, "Garamond", s))
+			p.y += pitch + 1.5
+		}
+		wrapped := func(first, rest string) {
+			l1 := textLine(left+15, p.y, 10, "Garamond", first)
+			stretch(l1, right)
+			p.lines = append(p.lines, l1)
+			p.y += pitch
+			p.lines = append(p.lines, textLine(left, p.y, 10, "Garamond", rest))
+			p.y += pitch + 1.5
+		}
+		short("- Nga Bari, - u përgjigj italiani ftohtë.")
+		short("- Kam qenë në Bari. Qytet i bukur.")
+		short("- Po.")
+		wrapped("- Pjesa e vjetër e qytetit më pëlqeu më shumë. Rrugicat", "e ngushta të shtruara me kalldrëm.")
+		short("- Po, po… - mërmëriti Paolo.")
+		short("Paolo pa celularin.")
+		short("‘Po vonohet.’")
+		// Nearly reaches the right edge (only 15pt short), followed by a new
+		// indented paragraph whose first word is wider than 15pt.
+		near := textLine(left+15, p.y, 10, "Garamond", "- E di që kur erdha të urreja, Gjeneral? - pëshpëriti.")
+		stretch(near, right-15)
+		p.lines = append(p.lines, near)
+		p.y += pitch + 1.5
+		wrapped("Bëri ngadalë përpara, u përkul, mori një grusht dhé", "dhe e hodhi mbi arkivol.")
+		short("Buzëqeshi.")
+		return p
+	}
+	doc := book(dialoguePage(1, "I PANDEHURI"), dialoguePage(2, ""), dialoguePage(3, ""), dialoguePage(4, ""))
+	b := analyse(doc, Hints{}, Options{})
+	if b.Blocks[0].Kind != KindHeading || b.Blocks[0].Poem {
+		t.Fatalf("opening heading = %+v", b.Blocks[0])
+	}
+	merged, joined := false, false
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindVerse {
+			t.Fatalf("dialogue page %d read as verse: %s", bl.Page, kinds(b))
+		}
+		if strings.Contains(bl.Text(), "pëshpëriti. Bëri") {
+			merged = true
+		}
+		if bl.Text() == "- Pjesa e vjetër e qytetit më pëlqeu më shumë. Rrugicat e ngushta të shtruara me kalldrëm." {
+			joined = true
+		}
+	}
+	if merged {
+		t.Fatal("two indented paragraphs were merged")
+	}
+	if !joined {
+		t.Fatal("wrapped dialogue paragraph was not joined")
+	}
+}
+
+// Poems set in from the left margin of a justified prose preface remain verse
+// and are not taken for justified prose.
+func TestSetInVerseCollectionStaysVerse(t *testing.T) {
+	p1 := preface(1, "PARATHËNIE", prefaceSq...)
+	p2 := newPage(2)
+	for _, s := range prefaceSq {
+		p2.run(false, s)
+	}
+	setInPoem := func(num int, title string, lines ...string) *page {
+		p := newPage(num)
+		w := float64(len([]rune(title))) * advance
+		p.lines = append(p.lines, textLine((left+right)/2-w/2, p.y, 10, "Garamond", title))
+		p.y += pitch * 3
+		p.verseLines(left+15, lines...)
+		return p
+	}
+	p3 := setInPoem(3, "TË KAM PRITUR", "Të kam pritur", "edhe sot", "në stacionin e vjetër", "pa thënë asnjë fjalë")
+	p4 := setInPoem(4, "SA SHPEJT", "Sa shpejt u tret veli", "në kohën që na shtang", "dhe pastaj heshtja", "si një dimër i gjatë")
+	p5 := setInPoem(5, "KËRKIM", "Përsëri këto rrugë", "këto dritare të zbehta", "me perde që hapen pak", "nën qiellin e ftohtë")
+	p6 := setInPoem(6, "GJENDJE", "Edhe më ti do të kridhesh", "në fundin e etjes", "përtej çdo pritjeje", "nën yjet e ftohtë")
+	p7 := setInPoem(7, "MBRËMJE", "Drita bie ngadalë", "mbi çatitë e lagura", "dhe zërat shuhen", "një nga një")
+	p8 := setInPoem(8, "NATA", "Rrugët mbeten bosh", "dhe vetëm era kalon", "pranë dritareve", "të mbyllura")
+	b := analyse(book(p1, p2, p3, p4, p5, p6, p7, p8), Hints{}, Options{})
+	want := "h1 p h1 verse h1 verse h1 verse h1 verse h1 verse h1 verse"
+	if got := kinds(b); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+	if !b.Blocks[2].Poem || b.Blocks[0].Poem {
+		t.Fatalf("poem flags: preface %v, poem %v", b.Blocks[0].Poem, b.Blocks[2].Poem)
+	}
+}
+
+// Ragged-right indented prose with mostly one-line paragraphs recovers its
+// left margin from wrapped lines without misreading the book as justified.
+func TestRaggedShortParagraphsRecoverMarginAndStayUnjustified(t *testing.T) {
+	raggedPage := func(num int) *page {
+		p := newPage(num)
+		for _, s := range []string{
+			"- Mirëmëngjes!",
+			"- Mirëmëngjes, - ia ktheu ajo.",
+			"U ul pranë dritares.",
+			"- A do kafe?",
+			"- Po, faleminderit.",
+		} {
+			p.line(textLine(left+15, p.y, 10, "Garamond", s))
+		}
+		// Wrapped paragraphs stopping at varied ragged widths near right.
+		for _, pair := range [][2]string{
+			{"Jashtë kishte filluar një shi i imët pranveror dhe rrugët e lagjes", "ishin bosh."},
+			{"Ajo mori filxhanin mbi tryezën e drurit pranë dritares së hapur", "dhe buzëqeshi."},
+		} {
+			p.line(textLine(left+15, p.y, 10, "Garamond", pair[0]))
+			p.line(textLine(left, p.y, 10, "Garamond", pair[1]))
+		}
+		return p
+	}
+	doc := book(raggedPage(1), raggedPage(2), raggedPage(3), raggedPage(4))
+	a := &analysis{doc: doc, furniture: map[*pdfLine]bool{}, excluded: map[int]string{}, kept: map[int]bool{}, words: map[string]int{}}
+	for _, p := range doc.Pages {
+		for _, l := range p.Lines {
+			l.page = p
+		}
+	}
+	a.findBodyStyle()
+	a.findFurniture()
+	a.measurePages()
+	if a.left[0] != left || a.left[1] != left {
+		t.Fatalf("left = %v, want %v", a.left, left)
+	}
+	if !a.indented {
+		t.Fatal("indented = false, want true")
+	}
+	if a.justified {
+		t.Fatal("justified = true, want false")
+	}
+}
+
+// A flush-left justified novel with short dialogue lines and a small extra
+// space between paragraphs stays justified prose and is not read as verse.
+func TestFlushLeftSpacedDialogueIsNotReadAsVerse(t *testing.T) {
+	dialoguePage := func(num int, title string) *page {
+		p := newPage(num)
+		if title != "" {
+			p.heading(18, "Garamond-Bold", title, true)
+		}
+		short := func(s string) {
+			p.lines = append(p.lines, textLine(left, p.y, 10, "Garamond", s))
+			p.y += pitch + 2
+		}
+		wrapped := func(first, rest string) {
+			l1 := textLine(left, p.y, 10, "Garamond", first)
+			stretch(l1, right)
+			p.lines = append(p.lines, l1)
+			p.y += pitch
+			p.lines = append(p.lines, textLine(left, p.y, 10, "Garamond", rest))
+			p.y += pitch + 2
+		}
+		short("— Nga Bari, — u përgjigj italiani ftohtë.")
+		short("— Kam qenë në Bari. Qytet i bukur.")
+		short("— Po.")
+		wrapped("— Pjesa e vjetër e qytetit më pëlqeu më shumë. Rrugicat e", "ngushta të shtruara me kalldrëm.")
+		short("— Po, po… — mërmëriti Paolo.")
+		short("Paolo pa celularin.")
+		wrapped("Tërhoqi karrigen plastike që ndodhej pranë tavolinës", "dhe u ul ngadalë.")
+		short("— Dreq, u laga!")
+		return p
+	}
+	doc := book(dialoguePage(1, "VIRUSI"), dialoguePage(2, ""), dialoguePage(3, ""), dialoguePage(4, ""))
+	b := analyse(doc, Hints{}, Options{})
+	if b.Blocks[0].Kind != KindHeading || b.Blocks[0].Poem {
+		t.Fatalf("heading = %+v", b.Blocks[0])
+	}
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindVerse {
+			t.Fatalf("flush-left spaced dialogue on page %d read as verse: %s", bl.Page, kinds(b))
+		}
+	}
+}
+
+// Word-processor PDFs let trailing word spaces hang past the right margin by
+// varying amounts; inkEnd keeps the true justified edge intact.
+func TestHangingTrailingSpacesKeepJustification(t *testing.T) {
+	hangPage := func(num int) *page {
+		p := newPage(num)
+		hangs := []float64{3.2, 7.5, 5.1, 9.8, 4.4, 8.2}
+		for i, h := range hangs {
+			l1 := textLine(left+15, p.y, 10, "Garamond", fmt.Sprintf("Fjalia %d e paragrafit mbush rreshtin e plotë ", i))
+			l1.Spans[0].InkX0 = left + 15
+			l1.Spans[0].InkX1 = right
+			l1.Spans[0].X1 = right + h
+			finishLine(l1, p.y)
+			p.lines = append(p.lines, l1)
+			p.y += pitch
+			l2 := textLine(left, p.y, 10, "Garamond", "dhe mbaron shkurt.")
+			l2.Spans[0].InkX0 = left
+			l2.Spans[0].InkX1 = l2.X1
+			p.lines = append(p.lines, l2)
+			p.y += pitch
+		}
+		return p
+	}
+	doc := book(hangPage(1), hangPage(2), hangPage(3))
+	a := &analysis{doc: doc, furniture: map[*pdfLine]bool{}, excluded: map[int]string{}, kept: map[int]bool{}, words: map[string]int{}}
+	for _, p := range doc.Pages {
+		for _, l := range p.Lines {
+			l.page = p
+		}
+	}
+	a.findBodyStyle()
+	a.findFurniture()
+	a.measurePages()
+	if !a.justified {
+		t.Fatalf("justified = false with hanging trailing spaces (right=%v)", a.right)
+	}
+	if a.right[0] != right || a.right[1] != right {
+		t.Fatalf("right = %v, want %v", a.right, right)
+	}
+}
+
+// Unicode hyphens (U+2010) and hyphens breaking ALL-CAPS headings are mended,
+// while a trailing speech dash after a space is not treated as a broken word.
+func TestUnicodeAndAllCapsHyphensAreMended(t *testing.T) {
+	p1 := newPage(1)
+	p1.heading(18, "Garamond-Bold", "SHQIPË-", true)
+	p1.y -= pitch * 1.5
+	h2 := textLine((left+right)/2-15, p1.y, 18, "Garamond-Bold", "RIA")
+	p1.lines = append(p1.lines, h2)
+	p1.y += pitch * 2
+	p1.para("Fjala Shqipëria dhe fjala kryeqyteti shkruhen kështu.", "")
+	p1.run(true, "Ai udhëtoi drejt kryeqyte\u2010")
+	p1.para("tit në mbrëmje.", "")
+	// A short line ending in a spaced dash must still end its paragraph.
+	p1.para("Ai ndaloi -", "")
+	p1.para("Dhe pastaj u kthye.", "")
+	filler(p1, 4)
+	b := analyse(book(p1, filler(newPage(2), 8), filler(newPage(3), 8)), Hints{}, Options{})
+	if b.Blocks[0].Kind != KindHeading || b.Blocks[0].Text() != "SHQIPËRIA" {
+		t.Fatalf("heading = %q, want SHQIPËRIA", b.Blocks[0].Text())
+	}
+	foundUnicode, mergedDash := false, false
+	for _, bl := range b.Blocks {
+		if strings.Contains(bl.Text(), "kryeqytetit") {
+			foundUnicode = true
+		}
+		if strings.Contains(bl.Text(), "ndaloi - Dhe") {
+			mergedDash = true
+		}
+	}
+	if !foundUnicode {
+		t.Fatalf("U+2010 hyphenated word was not mended")
+	}
+	if mergedDash {
+		t.Fatalf("line ending in spaced dash merged into next paragraph")
+	}
+}
+
+// Consumed caption lines are tracked by line identity, so a hyphenated caption
+// is never emitted twice and a following body line matching part of the
+// caption is never dropped.
+func TestCaptionMatchingUsesLineIdentity(t *testing.T) {
+	p1 := filler(newPage(1), 3)
+	imgTop := p1.y
+	imgBot := imgTop + 80
+	p1.y = imgBot + 10
+	// Two-line italic caption with a hyphenated word ("qytet-" + "it").
+	p1.lines = append(p1.lines, textLine(left+40, p1.y, 9, "Garamond-Italic", "Pamje e qyte-"))
+	p1.y += 11
+	p1.lines = append(p1.lines, textLine(left+60, p1.y, 9, "Garamond-Italic", "tit të vjetër."))
+	p1.y += pitch * 2
+	// Body paragraph whose text is a substring of the caption.
+	p1.para("Pamje", "")
+	filler(p1, 3)
+	doc := book(p1, filler(newPage(2), 8), filler(newPage(3), 8))
+	doc.Pages[0].Images = []*pdfImage{{X0: left + 30, Y0: imgTop, X1: right - 30, Y1: imgBot, MediaType: "image/png", Data: []byte("png")}}
+	b := analyse(doc, Hints{}, Options{})
+	var figCap string
+	bodyPamje, dupCap := 0, 0
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindFigure {
+			figCap = runsText(bl.Caption)
+		}
+		if bl.Kind == KindParagraph {
+			if bl.Text() == "Pamje" {
+				bodyPamje++
+			}
+			if strings.Contains(bl.Text(), "qyte-") || strings.Contains(bl.Text(), "vjetër.") {
+				dupCap++
+			}
+		}
+	}
+	if figCap != "Pamje e qytetit të vjetër." {
+		t.Fatalf("caption = %q", figCap)
+	}
+	if dupCap != 0 {
+		t.Fatalf("caption lines duplicated into body (%d)", dupCap)
+	}
+	if bodyPamje != 1 {
+		t.Fatalf("body line matching caption substring was dropped (count=%d)", bodyPamje)
+	}
+}
+
+// On pages with tight top margins, a repeated short body line or scene-break
+// ornament inside the top 16% band is not mistaken for a running head.
+func TestTightMarginBodyLinesAndBreaksAreNotFurniture(t *testing.T) {
+	var pages []*page
+	for i := 1; i <= 4; i++ {
+		p := &page{y: 55, num: i} // inside top 16% of 595pt (95.2pt)
+		p.lines = append(p.lines, textLine(right-10, 560, 9, "Times-Roman", fmt.Sprintf("%d", i)))
+		p.line(textLine(left+15, p.y, 10, "Garamond", "— Po."))
+		p.line(textLine(left+15, p.y, 10, "Garamond", fmt.Sprintf("U përgjigj ai në faqen %d.", i)))
+		p.y += pitch
+		p.line(textLine((left+right)/2-12, p.y, 10, "Garamond", "* * *"))
+		p.y += pitch
+		filler(p, 6)
+		pages = append(pages, p)
+	}
+	b := analyse(book(pages...), Hints{}, Options{})
+	poCount, breakCount := 0, 0
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindParagraph && bl.Text() == "— Po." {
+			poCount++
+		}
+		if bl.Kind == KindBreak {
+			breakCount++
+		}
+	}
+	if len(b.Report.RunningHeads) != 0 {
+		t.Fatalf("running heads = %q, want none", b.Report.RunningHeads)
+	}
+	if poCount != 4 {
+		t.Fatalf("kept %d of 4 '— Po.' lines", poCount)
+	}
+	if breakCount != 4 {
+		t.Fatalf("kept %d of 4 scene breaks", breakCount)
+	}
+}
+
+// A small-type date at the foot of a page is not a footnote, and a real
+// footnote broken across a page break with a hyphen mends its broken word.
+func TestFootnotesIgnoreDatesAndMendCrossPageHyphens(t *testing.T) {
+	p1 := newPage(1)
+	ref := textLine(left+15, p1.y, 10, "Garamond", "Një fjali me shënim për kryeqytetin")
+	sup := &pdfSpan{Text: "1", Font: "Garamond", Size: 6, Super: true, X0: ref.X1, X1: ref.X1 + 3, Top: p1.y - 9, Bottom: p1.y - 3, Baseline: p1.y - 4}
+	ref.Spans = append(ref.Spans, sup)
+	finishLine(ref, p1.y)
+	p1.line(ref)
+	filler(p1, 5)
+	p1.at(500).line(textLine(left, 500, 8, "Garamond", "1 Shënim i gjatë që vazhdon në kryeqyte-"))
+
+	p2 := filler(newPage(2), 5)
+	p2.at(500).line(textLine(left, 500, 8, "Garamond", "tin e vendit."))
+
+	p3 := filler(newPage(3), 5)
+	p3.at(500).line(textLine(left, 500, 8, "Garamond", "12 mars 1990"))
+
+	b := analyse(book(p1, p2, p3), Hints{}, Options{})
+	if len(b.Notes) != 1 {
+		t.Fatalf("got %d notes, want 1: %+v", len(b.Notes), b.Notes)
+	}
+	if got := runsText(b.Notes[0].Paras[0]); got != "Shënim i gjatë që vazhdon në kryeqytetin e vendit." {
+		t.Fatalf("cross-page note = %q", got)
+	}
+	foundDate := false
+	for _, bl := range b.Blocks {
+		if strings.Contains(bl.Text(), "12 mars 1990") {
+			foundDate = true
+		}
+	}
+	if !foundDate {
+		t.Fatal("small-type date at foot of page was dropped as a footnote")
+	}
+}
+
+// An incomplete stem of an ordinary word broken at the start of a sentence
+// (e.g. "Karrig-ja" when "karrige" appears elsewhere) drops its hyphen, while
+// foreign names and abbreviations keep theirs.
+func TestSentenceInitialStemHyphenIsNotKeptAsForeignName(t *testing.T) {
+	p1 := newPage(1)
+	p1.para("Në dhomë kishte një karrige druri pranë dritares.", "")
+	p1.run(true, "Ai pa dhomën. Karrig-")
+	p1.para("ja ishte e vjetër.", "")
+	p1.run(true, "Historia e Hitler-")
+	p1.para("it u shkrua më vonë.", "")
+	filler(p1, 5)
+	b := analyse(book(p1, filler(newPage(2), 8), filler(newPage(3), 8)), Hints{}, Options{})
+	gotKarrigja, gotHitler := false, false
+	for _, bl := range b.Blocks {
+		if strings.Contains(bl.Text(), "Karrigja") {
+			gotKarrigja = true
+		}
+		if strings.Contains(bl.Text(), "Hitler-it") {
+			gotHitler = true
+		}
+	}
+	if !gotKarrigja {
+		t.Fatal("sentence-initial Karrig-ja was not mended to Karrigja")
+	}
+	if !gotHitler {
+		t.Fatal("foreign name Hitler-it lost its hyphen")
+	}
+}
+
+// A wrapped cell in a table's first column merges into the row above instead
+// of starting an orphan row with empty trailing columns.
+func TestTableWrappedFirstColumnMergesIntoRow(t *testing.T) {
+	p := filler(newPage(1), 3)
+	p.y += pitch
+	row2col := func(col0, col1 string) {
+		p.lines = append(p.lines, textLine(left+10, p.y, 10, "Garamond", col0), textLine(left+170, p.y, 10, "Garamond", col1))
+		p.y += pitch
+	}
+	row2col("Drejtori i përgjithshëm i", "Arben Kodra")
+	p.lines = append(p.lines, textLine(left+10, p.y, 10, "Garamond", "departamentit të artit"))
+	p.y += pitch
+	row2col("Sekretari i shtypit", "Ilir Gjoka")
+	row2col("Kryeredaktori i botimit", "Erion Marku")
+	p.y += pitch
+	filler(p, 3)
+	b := analyse(book(p, filler(newPage(2), 8), filler(newPage(3), 8)), Hints{}, Options{})
+	for _, bl := range b.Blocks {
+		if bl.Kind != KindTable {
+			continue
+		}
+		if len(bl.Cells) != 3 {
+			t.Fatalf("got %d rows, want 3: %+v", len(bl.Cells), bl.Cells)
+		}
+		if got := runsText(bl.Cells[0][0]); got != "Drejtori i përgjithshëm i departamentit të artit" {
+			t.Fatalf("row 0 col 0 = %q", got)
+		}
+		if got := runsText(bl.Cells[0][1]); got != "Arben Kodra" {
+			t.Fatalf("row 0 col 1 = %q", got)
+		}
+		return
+	}
+	t.Fatalf("no table found: %s", kinds(b))
+}
+
+// A footnote reference late in a paragraph that crosses a page break matches
+// the footnote on its own page rather than an earlier unmatched note with the
+// same number on the page where the paragraph began.
+func TestCrossPageNoteRefMatchesOwnPage(t *testing.T) {
+	p1 := filler(newPage(1), 5)
+	p1.run(true, "Ky paragraf i gjatë fillon në faqen e parë dhe vazhdon")
+	// Unreferenced footnote 1 on page 1 (e.g. a mark that was not raised).
+	p1.at(500).line(textLine(left, 500, 8, "Garamond", "1 Shënimi i faqes së parë."))
+
+	p2 := newPage(2)
+	cont := textLine(left, p2.y, 10, "Garamond", "në faqen e dytë me një shënim të ri")
+	sup := &pdfSpan{Text: "1", Font: "Garamond", Size: 6, Super: true, X0: cont.X1, X1: cont.X1 + 3, Top: p2.y - 9, Bottom: p2.y - 3, Baseline: p2.y - 4}
+	cont.Spans = append(cont.Spans, sup)
+	finishLine(cont, p2.y)
+	p2.line(cont)
+	filler(p2, 5)
+	p2.at(500).line(textLine(left, 500, 8, "Garamond", "1 Shënimi i faqes së dytë."))
+
+	b := analyse(book(p1, p2, filler(newPage(3), 8)), Hints{}, Options{})
+	wired := 0
+	for _, bl := range b.Blocks {
+		for _, r := range bl.Runs {
+			if r.Note > 0 {
+				wired = r.Note
+			}
+		}
+	}
+	if wired == 0 {
+		t.Fatal("note reference was not wired")
+	}
+	for _, n := range b.Notes {
+		if n.Number == wired {
+			if got := runsText(n.Paras[0]); got != "Shënimi i faqes së dytë." {
+				t.Fatalf("wired to %q, want page 2's note", got)
+			}
+			return
+		}
+	}
+	t.Fatalf("wired note %d not found", wired)
+}
+
+// A poem set deeper than 2 em from the left margin still begins the book's
+// text and is not mistaken for a title page.
+func TestDeeplyIndentedOpeningPoemIsNotTitlePage(t *testing.T) {
+	title := newPage(1).at(200)
+	title.heading(24, "Palatino-Bold", "POEZI", true)
+	title.heading(14, "Palatino", "Autori", true)
+
+	p2 := newPage(2).at(120)
+	p2.verseLines(left+45, "Në mbrëmjen e ftohtë", "drita u shua ngadalë", "mbi rrugët e vjetra", "ku askush nuk kalon")
+
+	p3 := preface(3, "SHËNIM", prefaceSq...)
+	p4 := preface(4, "PASFJALË", prefaceSq...)
+
+	b := analyse(book(title, p2, p3, p4), Hints{}, Options{})
+	if b.Report.TextStart != 2 {
+		t.Fatalf("TextStart = %d, want 2", b.Report.TextStart)
+	}
+	for _, e := range b.Report.Excluded {
+		if e.Page == 2 {
+			t.Fatalf("opening poem on page 2 was excluded as %s", e.Reason)
+		}
+	}
+}
+
+// A short foreword mentioning "ISBN" inside a full-measure prose paragraph is
+// not excluded as a copyright page.
+func TestForewordMentioningISBNIsNotCopyrightPage(t *testing.T) {
+	title := newPage(1).at(200)
+	title.heading(24, "Palatino-Bold", "LIBRI", true)
+	title.heading(14, "Palatino", "Autori", true)
+
+	foreword := newPage(2).at(140)
+	foreword.heading(16, "Garamond-Bold", "Parathënie", true)
+	foreword.para(
+		"Ky botim u përgatit me kujdes pas marrjes së kodit ISBN nga biblioteka",
+		"kombëtare dhe sjell tekstin e plotë për lexuesit e sotëm.")
+
+	b := analyse(book(title, foreword, filler(newPage(3), 8), filler(newPage(4), 8)), Hints{Title: "Libri", Authors: []string{"Autori"}}, Options{})
+	for _, e := range b.Report.Excluded {
+		if e.Page == 2 {
+			t.Fatalf("foreword on page 2 was excluded as %s", e.Reason)
+		}
+	}
+}

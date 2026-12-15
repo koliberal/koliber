@@ -115,6 +115,9 @@ type Run struct {
 	// Note is the number of the note this run refers to, one based. Zero
 	// for ordinary text. A note reference carries no text of its own.
 	Note int
+	// page is the page the run came from, one based, so a note reference
+	// late in a long paragraph matches the note on its own page.
+	page int
 }
 
 // Block is one unit of the book, in reading order.
@@ -439,6 +442,8 @@ type analysis struct {
 
 	// furniture marks removed lines.
 	furniture map[*pdfLine]bool
+	// content caches contentLines per page number, invalidated by markFurniture.
+	content map[int][]*pdfLine
 	// edges remembers each page's text edge: see textEdge.
 	edges map[int]pageEdge
 	// excluded are the print pages taken out of the text, and kept those
@@ -593,6 +598,20 @@ func modeOf(m map[float64]int) float64 {
 	return best
 }
 
+// clusterMode is the bucket with the largest count together with its
+// immediate neighbours (±step), so a margin straddling a rounding boundary
+// is not split in half.
+func clusterMode(m map[float64]int, step float64) float64 {
+	best, bestSum, bestOwn := 0.0, 0, 0
+	for k, n := range m {
+		sum := n + m[k-step] + m[k+step]
+		if sum > bestSum || (sum == bestSum && (n > bestOwn || (n == bestOwn && k < best))) {
+			best, bestSum, bestOwn = k, sum, n
+		}
+	}
+	return best
+}
+
 var (
 	digitsRe = regexp.MustCompile(`[0-9]+`)
 	folioRe  = regexp.MustCompile(`^[\s/|·•–—\-.()\[\]]*(?:[0-9]{1,4}|[ivxlcdmIVXLCDM]{1,7})[\s/|·•–—\-.()\[\]]*$`)
@@ -663,9 +682,12 @@ func (a *analysis) findFurniture() {
 				continue
 			}
 			text := strings.TrimSpace(l.Text())
+			if breakRe.MatchString(text) {
+				continue
+			}
 			numeral := folioRe.MatchString(text)
-			if isFolio(l) || !numeral && len(pages[furnitureKey(l)]) >= threshold {
-				a.furniture[l] = true
+			if isFolio(l) || (!numeral && len(pages[furnitureKey(l)]) >= threshold && (!a.isBodyLine(l) || a.isolatedFromText(p, l))) {
+				a.markFurniture(p, l)
 				if !isFolio(l) {
 					headStyles[lineKey(l)] = true
 					heads[strings.TrimSpace(digitsRe.ReplaceAllString(text, ""))] = true
@@ -681,7 +703,7 @@ func (a *analysis) findFurniture() {
 				continue
 			}
 			if headStyles[lineKey(l)] && a.isolatedFromText(p, l) {
-				a.furniture[l] = true
+				a.markFurniture(p, l)
 				heads[strings.TrimSpace(digitsRe.ReplaceAllString(l.Text(), ""))] = true
 			}
 		}
@@ -719,9 +741,18 @@ func (a *analysis) findPictureLabels() {
 				continue
 			}
 			for _, l := range on {
-				a.furniture[l] = true
+				a.markFurniture(p, l)
 			}
 		}
+	}
+}
+
+// markFurniture sets a line aside as furniture and drops its page's cached
+// content lines.
+func (a *analysis) markFurniture(p *pdfPage, l *pdfLine) {
+	a.furniture[l] = true
+	if a.content != nil {
+		delete(a.content, p.Number)
 	}
 }
 
@@ -732,7 +763,7 @@ func (a *analysis) isolatedFromText(p *pdfPage, l *pdfLine) bool {
 		if o == l || a.furniture[o] {
 			continue
 		}
-		if math.Abs(o.Baseline-l.Baseline) < a.pitch*1.3 && o.Baseline != l.Baseline {
+		if d := math.Abs(o.Baseline - l.Baseline); d > 1.5 && d < a.pitch*1.3 {
 			return false
 		}
 	}
@@ -741,12 +772,19 @@ func (a *analysis) isolatedFromText(p *pdfPage, l *pdfLine) bool {
 
 // contentLines are a page's lines without its furniture.
 func (a *analysis) contentLines(p *pdfPage) []*pdfLine {
+	if cached, ok := a.content[p.Number]; ok {
+		return cached
+	}
 	var out []*pdfLine
 	for _, l := range p.Lines {
 		if !a.furniture[l] {
 			out = append(out, l)
 		}
 	}
+	if a.content == nil {
+		a.content = map[int][]*pdfLine{}
+	}
+	a.content[p.Number] = out
 	return out
 }
 
@@ -767,13 +805,78 @@ func (a *analysis) measurePages() {
 				continue
 			}
 			lefts[par][math.Round(l.X0*2)/2]++
-			rights[par][math.Round(l.X1*2)/2]++
+			rights[par][math.Round(l.inkEnd()*2)/2]++
+		}
+	}
+	var farRight [2]float64
+	for par := 0; par < 2; par++ {
+		a.left[par] = clusterMode(lefts[par], 0.5)
+		a.right[par] = clusterMode(rights[par], 0.5)
+		farRight[par] = percentile(rights[par], 0.95)
+	}
+	// A book printed with one margin for both sides has nothing on one
+	// parity only when it has a single page.
+	for par := 0; par < 2; par++ {
+		if a.left[par] == 0 {
+			a.left[par], a.right[par], farRight[par] = a.left[1-par], a.right[1-par], farRight[1-par]
+		}
+	}
+	// A book of short paragraphs — dialogue-heavy fiction above all — can set
+	// more lines at its first-line indent than at its left margin, so the
+	// commonest X0 is the indent. A line that wraps from a full line above
+	// always begins at the left margin, never at the indent.
+	var contLefts, wrapRights [2]map[float64]int
+	for i := range contLefts {
+		contLefts[i] = map[float64]int{}
+		wrapRights[i] = map[float64]int{}
+	}
+	wrapPitches := map[float64]int{}
+	for _, p := range a.doc.Pages {
+		par := p.Number % 2
+		lines := a.contentLines(p)
+		for i := 1; i < len(lines); i++ {
+			prev, l := lines[i-1], lines[i]
+			if !a.isBodyLine(prev) || !a.isBodyLine(l) {
+				continue
+			}
+			d := l.Baseline - prev.Baseline
+			if d <= 0 || d >= a.bodySize*2.5 {
+				continue
+			}
+			w := l.firstWordWidth()
+			wraps := hyphenated(prev.Text()) || prev.inkEnd() >= farRight[par]-a.bodySize*2 ||
+				(w > 0 && prev.inkEnd()+a.bodySize*0.25+w >= farRight[par]-a.bodySize*0.5)
+			if wraps {
+				contLefts[par][math.Round(l.X0*2)/2]++
+				wrapRights[par][math.Round(prev.inkEnd()*2)/2]++
+				if d >= a.bodySize*0.9 {
+					wrapPitches[math.Round(d*2)/2]++
+				}
+			}
 		}
 	}
 	for par := 0; par < 2; par++ {
-		a.left[par] = modeOf(lefts[par])
-		a.right[par] = modeOf(rights[par])
+		cand := clusterMode(contLefts[par], 0.5)
+		candCount := contLefts[par][cand-0.5] + contLefts[par][cand] + contLefts[par][cand+0.5]
+		if cand > 0 && candCount >= 2 {
+			if d := a.left[par] - cand; d > a.bodySize*0.4 && d < a.bodySize*4 {
+				a.left[par] = cand
+			}
+		}
+		// A repeated short refrain can outvote the right margin in rights[par];
+		// wrapped lines always end at the measure's right edge.
+		candR := clusterMode(wrapRights[par], 0.5)
+		if candR > 0 && wrapRights[par][candR-0.5]+wrapRights[par][candR]+wrapRights[par][candR+0.5] >= 2 {
+			a.right[par] = candR
+		}
 	}
+	// When paragraphs carry extra space between them and most are one line
+	// long, findBodyStyle's pitch is the paragraph gap rather than the
+	// leading; wrapped pairs recover the true leading.
+	if p := modeOf(wrapPitches); p > 0 && p < a.pitch && wrapPitches[p] >= 2 {
+		a.pitch = p
+	}
+
 	var tops [2]map[float64]int
 	tops[0], tops[1] = map[float64]int{}, map[float64]int{}
 	for _, p := range a.doc.Pages {
@@ -790,15 +893,9 @@ func (a *analysis) measurePages() {
 	if a.textTop[1] == 0 {
 		a.textTop[1] = a.textTop[0]
 	}
-	// A book printed with one margin for both sides has nothing on one
-	// parity only when it has a single page.
-	for par := 0; par < 2; par++ {
-		if a.left[par] == 0 {
-			a.left[par], a.right[par] = a.left[1-par], a.right[1-par]
-		}
-	}
 
-	var full, short, indentedStarts, flushStarts int
+	var full, short, wrappedFull, wrappedShort, tightFull, tightShort, indentedStarts, flushStarts int
+	var wrappedPages, tightPages, bodyPages int
 	gaps := map[float64]int{}
 	for _, p := range a.doc.Pages {
 		par := p.Number % 2
@@ -806,20 +903,43 @@ func (a *analysis) measurePages() {
 		// A line is full at the measure's edge, or at the narrower edge a
 		// page justifies a passage set in from both margins to.
 		edge, own := a.ownEdge(p)
+		hasBody, hasWrap, hasTight := false, false, false
 		for i, l := range lines {
 			if !a.isBodyLine(l) {
 				continue
 			}
-			if math.Abs(l.X1-a.right[par]) < 1.5 || (own && math.Abs(l.X1-edge) < 1.5) {
+			hasBody = true
+			end := l.inkEnd()
+			atEdge := math.Abs(end-a.right[par]) < 1.5 || (own && math.Abs(end-edge) < 1.5)
+			if atEdge {
 				full++
 			} else {
 				short++
+			}
+			if i+1 < len(lines) {
+				next := lines[i+1]
+				if d := next.Baseline - l.Baseline; a.isBodyLine(next) && d > 0 && d < a.bodySize*2.5 && math.Abs(next.X0-a.left[par]) < 1.5 {
+					hasWrap = true
+					if atEdge {
+						wrappedFull++
+					} else {
+						wrappedShort++
+					}
+					if d <= a.pitch+0.5 {
+						hasTight = true
+						if atEdge {
+							tightFull++
+						} else {
+							tightShort++
+						}
+					}
+				}
 			}
 			if i == 0 {
 				continue
 			}
 			prev := lines[i-1]
-			if !a.isBodyLine(prev) || prev.X1 >= a.right[par]-a.bodySize*2 {
+			if !a.isBodyLine(prev) || prev.inkEnd() >= farRight[par]-a.bodySize*2 {
 				continue
 			}
 			// The line after one that stopped short begins a paragraph.
@@ -831,10 +951,26 @@ func (a *analysis) measurePages() {
 				flushStarts++
 			}
 		}
+		if hasBody {
+			bodyPages++
+		}
+		if hasWrap {
+			wrappedPages++
+		}
+		if hasTight {
+			tightPages++
+		}
 	}
-	a.justified = full > short
 	a.indented = indentedStarts >= flushStarts
 	a.paraGap = math.Max(modeOf(gaps), a.pitch)
+	// Justified text never stretches a paragraph's last line, so a book of
+	// short paragraphs can have more short lines than full ones. Non-final
+	// lines — followed by a continuation at the left margin in an indented
+	// book, or at the line pitch in a flush-left book with space between
+	// paragraphs — tell whether the running text itself is justified.
+	a.justified = full > short ||
+		(a.indented && wrappedFull > wrappedShort && wrappedPages*2 >= bodyPages) ||
+		(!a.indented && a.paraGap > a.pitch+0.5 && tightFull > tightShort && tightPages*2 >= bodyPages)
 
 	// Unjustified text, verse above all, has no commonest right edge: every
 	// line stops somewhere else. The measure is then as wide as the longest
@@ -885,11 +1021,11 @@ func (a *analysis) ownEdge(p *pdfPage) (float64, bool) {
 	text := 0
 	for _, l := range a.contentLines(p) {
 		if a.isTextLine(l) {
-			ends[math.Round(l.X1*2)/2]++
+			ends[math.Round(l.inkEnd()*2)/2]++
 			text++
 		}
 	}
-	edge := modeOf(ends)
+	edge := clusterMode(ends, 0.5)
 	at := 0
 	for x, n := range ends {
 		if math.Abs(x-edge) <= 1 {
@@ -1362,23 +1498,36 @@ func (a *analysis) excludePrintPages() {
 	}
 
 	// The text begins on the first page left that holds running text: three
-	// lines or more near the text's size, set from the left edge of the
-	// measure. Title pages come before it, and no page after it is ever taken
-	// for one, however little it holds: a short poem is a page of a few short
-	// lines too.
+	// lines or more near the text's size set from the left edge of the
+	// measure, or four or more aligned mixed-case body lines (a poem set in
+	// from the margin). Title pages come before it, and no page after it is
+	// ever taken for one, however little it holds: a short poem is a page of
+	// a few short lines too.
 	textStart := 0
 	for _, p := range a.doc.Pages {
 		if a.excluded[p.Number] != "" {
 			continue
 		}
 		left, _ := a.measure(p)
+		lines := a.contentLines(p)
 		running := 0
-		for _, l := range a.contentLines(p) {
+		aligned := map[float64]int{}
+		for _, l := range lines {
 			if a.isTextLine(l) && l.X0-left < a.bodySize*2 {
 				running++
 			}
+			if a.isBodyLine(l) && !allBold(l) && strings.ContainsFunc(l.Text(), unicode.IsLower) {
+				aligned[math.Round(l.X0*2)/2]++
+			}
 		}
-		if running >= 3 {
+		setInVerse := false
+		for x, n := range aligned {
+			if n+aligned[x-0.5]+aligned[x+0.5] >= 4 {
+				setInVerse = true
+				break
+			}
+		}
+		if running >= 3 || setInVerse {
 			textStart = p.Number
 			break
 		}
@@ -1457,7 +1606,7 @@ func (a *analysis) removeNotice(p *pdfPage, notice []*pdfLine) {
 		return
 	}
 	for _, l := range notice {
-		a.furniture[l] = true
+		a.markFurniture(p, l)
 	}
 	a.rep.Excluded = append(a.rep.Excluded, page)
 }
@@ -1558,20 +1707,30 @@ var (
 	// RE2's \b knows only ASCII letters, so "cipë" would hold "CIP": the
 	// words are bounded by anything that is not a letter or a digit. A
 	// catalogue record is headed CIP in capitals.
-	catalogueRe = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(?:(?i:ISBN)|CIP)(?:[^\p{L}\p{N}]|$)`)
-	copyrightRe = regexp.MustCompile(`(?i)©|\(c\)\s*\d{4}|(?:^|[^\p{L}\p{N}])copyright(?:[^\p{L}\p{N}]|$)`)
+	catalogueRe  = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(?:(?i:ISBN)|CIP)(?:[^\p{L}\p{N}]|$)`)
+	isbnDigitsRe = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])ISBN(?:-1[03])?[:\s]*[0-9][0-9\-\s]{7,}`)
+	copyrightRe  = regexp.MustCompile(`(?i)©|\(c\)\s*\d{4}|(?:^|[^\p{L}\p{N}])copyright(?:[^\p{L}\p{N}]|$)`)
 )
 
 // isCopyrightPage reports whether a page is the print edition's copyright or
 // catalogue page: it carries an ISBN or a catalogue record, or a copyright
 // notice among a block of publishing details. A copyright line alone under a
-// photograph is the photograph's credit, not a copyright page.
+// photograph is the photograph's credit, not a copyright page, and a lone
+// mention of "ISBN" or "CIP" inside a full-measure line of running prose is
+// not one either.
 func (a *analysis) isCopyrightPage(p *pdfPage, lines []*pdfLine, text string) bool {
 	if len(strings.Fields(text)) >= 220 {
 		return false
 	}
-	if catalogueRe.MatchString(text) {
-		return true
+	_, right := a.measure(p)
+	for _, l := range lines {
+		lt := l.Text()
+		if !catalogueRe.MatchString(lt) {
+			continue
+		}
+		if isbnDigitsRe.MatchString(lt) || !a.isBodyLine(l) || l.inkEnd() < right-a.bodySize*1.5 {
+			return true
+		}
 	}
 	return copyrightRe.MatchString(text) && len(lines) >= 4 && !a.hasPicture(p)
 }
@@ -1892,7 +2051,7 @@ func (a *analysis) mendStillSpaces() {
 					// A right half that runs into the hyphen ending the line is
 					// the start of a broken word, not a word: only the left
 					// half can say the space is one.
-					if si == len(l.Spans)-1 && hyphenated(s.Text[at+1:]) && !strings.ContainsRune(strings.TrimRight(s.Text[at+1:], " -\u00ad"), ' ') {
+					if si == len(l.Spans)-1 && hyphenated(s.Text[at+1:]) && !strings.ContainsRune(strings.TrimRight(s.Text[at+1:], " -\u00ad\u2010"), ' ') {
 						if keep || left == "" || (!a.wordBegins(left+right) && a.words[left] > 0) {
 							b.WriteByte(' ')
 						}

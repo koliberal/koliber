@@ -219,6 +219,42 @@ func TestDropCapStartsItsLine(t *testing.T) {
 	}
 }
 
+func TestQuotedDropCapStartsItsLine(t *testing.T) {
+	first := row{font: "BookAntiqua", size: 11, baseline: 100, glyphs: glyphsOf("aolo doli në ballkon.", 96, 5.5)}
+	letter := row{font: "BookAntiqua", size: 34, baseline: 115, glyphs: []glyph{{c: "“", x0: 60, x1: 72}, {c: "P", x0: 72, x1: 94}}}
+	second := row{font: "BookAntiqua", size: 11, baseline: 115, glyphs: glyphsOf("Me kafazin në dorë.", 96, 5.5)}
+	third := row{font: "BookAntiqua", size: 11, baseline: 130, glyphs: glyphsOf("Pastaj u ul në karrige.", 50, 5.5)}
+	doc, err := parseStext(strings.NewReader(stextXML(first, letter, second, third)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := doc.Pages[0].Lines
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines", len(lines))
+	}
+	if got := lines[0].Text(); got != "“Paolo doli në ballkon." {
+		t.Errorf("first line %q, want %q", got, "“Paolo doli në ballkon.")
+	}
+}
+
+func TestWideIntraLineGapSplitsSpanAndRecordsGap(t *testing.T) {
+	g := append(glyphsOf("Emri", 50, 5), glyphsOf("Mbiemri", 180, 5)...)
+	doc, err := parseStext(strings.NewReader(stextXML(row{font: "Garamond", size: 10, baseline: 100, glyphs: g})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := doc.Pages[0].Lines[0]
+	if len(l.Gaps) != 1 || l.Gaps[0].X0 != 70 || l.Gaps[0].X1 != 180 {
+		t.Fatalf("gaps = %+v, want one gap 70..180", l.Gaps)
+	}
+	if len(l.Spans) != 2 {
+		t.Fatalf("spans = %d, want 2", len(l.Spans))
+	}
+	if got := l.Text(); got != "Emri Mbiemri" {
+		t.Fatalf("text = %q, want %q", got, "Emri Mbiemri")
+	}
+}
+
 func TestTextPrintedTwiceIsReadOnce(t *testing.T) {
 	// A line in two layers, and a heading struck again a third of a point to
 	// the side for a bold face. "ll" at a quarter em apart stays two letters.

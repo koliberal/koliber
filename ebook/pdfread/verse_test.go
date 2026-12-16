@@ -317,3 +317,61 @@ func TestNumberedLinesAreAList(t *testing.T) {
 		t.Fatalf("items %q: %s", marks, kinds(b))
 	}
 }
+
+func TestLetteredListPageIsNotVerse(t *testing.T) {
+	p1 := filler(newPage(1), 10)
+	p2 := newPage(2).at(60)
+	p2.run(false,
+		"Shkon tek arka, mban radhën, por kur i vjen radha, kërkon papritur",
+		"ndjesë dhe kthehet mbrapsht te raftet e librave pa blerë asgjë.")
+	p2.para("Edhe për lexuesin hedhim disa hipoteza:")
+	p2.line(textLine(left, p2.y, 10, "Garamond", "a. Do të donte të blinte gjithçka."))
+	p2.line(textLine(left, p2.y, 10, "Garamond", "b. Nuk do që të blejë asgjë, bie shi."))
+	c := textLine(left, p2.y, 10, "Garamond", "c. Nuk do që të blejë asgjë, jashtë ka një njeri që e ndjek.")
+	stretch(c, right)
+	p2.line(c)
+	p2.line(textLine(left, p2.y, 10, "Garamond", "d. Është i dashuruar me arkëtaren."))
+	p2.line(textLine(left, p2.y, 10, "Garamond", "e. Nuk di të lexojë."))
+
+	b := analyse(book(p1, p2, filler(newPage(3), 10)), Hints{}, Options{})
+	var texts []string
+	for _, bl := range b.Blocks {
+		if bl.Page == 2 {
+			if bl.Kind == KindVerse {
+				t.Fatalf("lettered list page read as verse: %s", kinds(b))
+			}
+			texts = append(texts, bl.Text())
+		}
+	}
+	foundD := false
+	for _, tx := range texts {
+		if strings.HasPrefix(tx, "d. Është i dashuruar") {
+			foundD = true
+		}
+	}
+	if !foundD {
+		t.Fatalf("item d. was merged onto full-width item c.: %q", texts)
+	}
+}
+
+func TestCentredBookListIsNotVerse(t *testing.T) {
+	p1 := newPage(1).at(80)
+	for _, line := range []string{
+		"Veprat e autorit:",
+		"Eshtrat e Gramshit",
+		"Letra luterane",
+		"Aroma e Indisë",
+		"Pasion e ideologji",
+		"Teatri 1 (Kalderon — Piladi)",
+		"Jetë e dhunshme",
+	} {
+		w := float64(len([]rune(line))) * advance
+		p1.line(textLine((left+right)/2-w/2, p1.y, 10, "Garamond", line))
+	}
+	b := analyse(book(p1, filler(newPage(2), 10), filler(newPage(3), 10)), Hints{}, Options{})
+	for _, bl := range b.Blocks {
+		if bl.Page == 1 && bl.Kind == KindVerse {
+			t.Fatalf("centred book list read as verse: %s", kinds(b))
+		}
+	}
+}

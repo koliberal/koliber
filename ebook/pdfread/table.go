@@ -50,8 +50,8 @@ func (r *reader) findTables(p *pdfPage, lines []*pdfLine) map[*pdfLine]*tableRun
 			j++
 		}
 		run := lines[i:j]
-		if len(run) >= 3 {
-			if bounds := columnBounds(run, r.bodySize); len(bounds) > 0 {
+		if distinctRowCount(run) >= 3 {
+			if bounds := columnBounds(run, r.bodySize); len(bounds) > 0 && !dashListColumn(run, bounds) {
 				t := &tableRun{lines: run, bounds: bounds}
 				for _, l := range run {
 					out[l] = t
@@ -61,6 +61,42 @@ func (r *reader) findTables(p *pdfPage, lines []*pdfLine) map[*pdfLine]*tableRun
 		i = j
 	}
 	return out
+}
+
+// distinctRowCount counts how many baselines a run of lines spans, so two
+// split rows (four fragments) are not mistaken for a three-row table.
+func distinctRowCount(lines []*pdfLine) int {
+	n := 0
+	last := math.Inf(-1)
+	for _, l := range lines {
+		if l.Baseline-last >= 0.5 {
+			n++
+			last = l.Baseline
+		}
+	}
+	return n
+}
+
+// dashListColumn reports whether a two-column run puts nothing but dialogue
+// dashes in its first column: tabbed dialogue, not a table.
+func dashListColumn(lines []*pdfLine, bounds []float64) bool {
+	if len(bounds) != 1 {
+		return false
+	}
+	found := false
+	for _, l := range lines {
+		for _, s := range l.Spans {
+			for _, w := range splitSpanWords(s) {
+				if (w.a+w.b)/2 <= bounds[0] {
+					found = true
+					if !isDialogueDash(w.text) {
+						return false
+					}
+				}
+			}
+		}
+	}
+	return found
 }
 
 // insideColumns reports whether a line without a wide gap of its own still
@@ -240,6 +276,7 @@ func splitSpanWords(s *pdfSpan) []word {
 }
 
 func appendWord(runs []Run, w Run) []Run {
+	w.Text = strings.ReplaceAll(w.Text, "\u00ad", "")
 	if n := len(runs); n > 0 {
 		last := &runs[n-1]
 		if last.Italic == w.Italic && last.Bold == w.Bold && last.Super == w.Super {

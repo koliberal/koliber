@@ -381,7 +381,7 @@ func (p *pdfPlacer) placedKind(id string) bool {
 // placeEpigraph places an epigraph. Before the text begins it is the book's
 // and has a page of its own; under a chapter's title it opens that chapter.
 func (p *pdfPlacer) placeEpigraph(content []Inline) {
-	if p.current == nil || p.current.Kind.Matter != MatterBody {
+	if p.current == nil || p.current.Kind.Matter != MatterBody || (len(p.current.Title) == 0 && len(p.current.Blocks) > 0) {
 		p.startSection(SectionKindByID("epigraph"), nil)
 	}
 	p.placeStyledParagraph(&Paragraph{Content: content}, RenderEpigraph)

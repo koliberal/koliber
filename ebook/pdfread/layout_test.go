@@ -1138,3 +1138,146 @@ func TestForewordMentioningISBNIsNotCopyrightPage(t *testing.T) {
 		}
 	}
 }
+
+func TestSoftHyphensStrippedAndMendedAcrossFigure(t *testing.T) {
+	p1 := filler(newPage(1), 8)
+	p2 := newPage(2).at(60)
+	l1 := textLine(left, p2.y, 10, "Garamond", "Grekët dhanë shenjën e betejës dhe nisën të zbri\u00adtur e thërra\u00ad")
+	stretch(l1, right)
+	p2.line(l1)
+	imgTop := p2.y + 4
+	p2.y += 96
+	p2.line(textLine(left, p2.y, 10, "Garamond", "sin me zë të lartë kundër armiqve të tyre."))
+
+	doc := book(p1, p2, filler(newPage(3), 8))
+	doc.Pages[1].Images = append(doc.Pages[1].Images, &pdfImage{X0: 80, Y0: imgTop, X1: 280, Y1: imgTop + 80, MediaType: "image/jpeg", Data: []byte{1, 2, 3}})
+	b := analyse(doc, Hints{}, Options{})
+	var p2Blocks []Block
+	for _, bl := range b.Blocks {
+		if bl.Page == 2 {
+			if strings.ContainsRune(bl.Text(), '\u00ad') {
+				t.Fatalf("stray soft hyphen in block: %q", bl.Text())
+			}
+			p2Blocks = append(p2Blocks, bl)
+		}
+	}
+	if len(p2Blocks) != 3 || p2Blocks[1].Kind != KindFigure {
+		t.Fatalf("got %d blocks on p2: %+v", len(p2Blocks), p2Blocks)
+	}
+	if !strings.HasSuffix(p2Blocks[0].Text(), "zbritur e thërrasin") {
+		t.Errorf("before figure = %q", p2Blocks[0].Text())
+	}
+	if !p2Blocks[2].Continued || !strings.HasPrefix(p2Blocks[2].Text(), "me zë të lartë") {
+		t.Errorf("after figure = %q (continued=%v)", p2Blocks[2].Text(), p2Blocks[2].Continued)
+	}
+}
+
+func TestFootnoteUnderSmallerExtractIsSplit(t *testing.T) {
+	p1 := filler(newPage(1), 10)
+	p2 := newPage(2).at(60)
+	// Quoted letter set in 9pt (smaller than 10pt body) with an 8pt footnote below it.
+	for i := 0; i < 4; i++ {
+		l := textLine(left+10, p2.y, 9, "Garamond", "Kjo letër e gjatë flet për udhëtimin tonë në liqenin e")
+		if i == 3 {
+			l.Spans = append(l.Spans, &pdfSpan{Text: "1", Font: "Garamond", Size: 6, Super: true, X0: l.X1, X1: l.X1 + 4, Top: l.Top, Bottom: l.Bottom, Baseline: l.Baseline - 3})
+			finishLine(l, l.Baseline)
+		}
+		p2.line(l)
+	}
+	p2.y += pitch * 3
+	p2.line(textLine(left, p2.y, 8, "Garamond", "1) Liqeni i Pëllumbit Vajtues."))
+
+	b := analyse(book(p1, p2, filler(newPage(3), 10)), Hints{}, Options{})
+	if len(b.Notes) != 1 || !strings.Contains(runsText(b.Notes[0].Paras[0]), "Liqeni i Pëllumbit") {
+		t.Fatalf("notes = %+v", b.Notes)
+	}
+}
+
+func TestWideFlatPublisherLogoExcluded(t *testing.T) {
+	p1 := newPage(1)
+	doc := book(p1, filler(newPage(2), 10), filler(newPage(3), 10))
+	// Wide, flat publisher logo: 35% of page width, 9% of page height (~3% area).
+	doc.Pages[0].Images = append(doc.Pages[0].Images, &pdfImage{X0: 130, Y0: 270, X1: 270, Y1: 324, MediaType: "image/png", Data: []byte{1, 2, 3}})
+	b := analyse(doc, Hints{}, Options{})
+	if len(b.Report.Excluded) == 0 || b.Report.Excluded[0].Page != 1 {
+		t.Fatalf("logo page not excluded: %+v", b.Report.Excluded)
+	}
+}
+
+func TestInlineSymbolFootnoteWiredAcrossLongParagraph(t *testing.T) {
+	p1 := filler(newPage(1), 12)
+
+	p2 := newPage(2).at(60)
+	p2.run(true,
+		"Ky paragraf shumë i gjatë fillon në faqen e dytë dhe vazhdon",
+		"pa u ndërprerë nëpër qytete të ndryshme evropiane me trena",
+		"të vjetër që kalojnë pranë stacioneve të mëdha të hekurudhës",
+		"dhe mbërrijnë vonë në mbrëmje te stacionet e trenit")
+
+	p3 := newPage(3).at(60)
+	p3.run(false,
+		"që shtrihen në periferi të qytetit të vjetër të Antverpenit.*",
+		"Pastaj udhëtimi vijoi drejt jugut në heshtje të plotë",
+		"përgjatë rrugëve të lagura nga shiu i vjeshtës së vonë",
+		"ku dritat e rrugës reflektoheshin mbi kalldrëmin e zi")
+
+	p4 := newPage(4).at(60)
+	p4.line(textLine(left, p4.y, 10, "Garamond", "dhe kështu mbërritëm në mbrëmje në hotelin pranë lumit."))
+	p4.y += pitch * 3
+	p4.line(textLine(left, p4.y, 8, "Garamond", "* Duke lexuar këto shënime shumë vite më vonë."))
+
+	b := analyse(book(p1, p2, p3, p4, filler(newPage(5), 10)), Hints{}, Options{})
+	if len(b.Notes) != 1 || len(b.Report.UnreferencedNotes) != 0 {
+		t.Fatalf("notes=%d unref=%v", len(b.Notes), b.Report.UnreferencedNotes)
+	}
+	linked := false
+	for _, bl := range b.Blocks {
+		if bl.Page != 2 {
+			continue
+		}
+		for _, r := range bl.Runs {
+			if r.Note == 1 {
+				linked = true
+			}
+		}
+	}
+	if !linked {
+		t.Fatalf("inline symbol note not wired into multi-page paragraph starting on p2")
+	}
+}
+
+func TestRightSetDedicationAfterCopyrightPreserved(t *testing.T) {
+	title := newPage(1).at(160)
+	title.heading(22, "Garamond-Bold", "PUTRA E MAJMUNIT", true)
+	title.heading(12, "Garamond", "Botime Dudaj", true)
+
+	copy := newPage(2).at(200)
+	for _, s := range []string{
+		"Copyright © 2020 Botime Dudaj",
+		"Të gjitha të drejtat e rezervuara.",
+		"ISBN 978-9928-176-26-4",
+		"Tiranë, 2020",
+	} {
+		copy.line(textLine(left, copy.y, 8.5, "Helvetica", s))
+	}
+
+	ded := newPage(3).at(160)
+	l1 := textLine(right-160, ded.y, 13, "MyriadPro", "Kujtimit të babait tonë,")
+	l1.X1 = right
+	ded.line(l1)
+	l2 := textLine(right-95, ded.y, 13, "MyriadPro", "Mahmud Bobrati")
+	l2.X1 = right
+	ded.line(l2)
+
+	ch := newPage(4).at(60).heading(16, "Garamond-Bold", "Tregimi i parë", true).prose(12)
+	b := analyse(book(title, copy, ded, ch, filler(newPage(5), 10)), Hints{Title: "Putra e majmunit", Publisher: "Botime Dudaj"}, Options{})
+	found := false
+	for _, bl := range b.Blocks {
+		if bl.Role == RoleDedication && strings.Contains(bl.Text(), "Mahmud Bobrati") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("dedication after copyright not preserved: blocks=%+v excluded=%+v", b.Blocks[:min(4, len(b.Blocks))], b.Report.Excluded)
+	}
+}

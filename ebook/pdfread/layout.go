@@ -1744,7 +1744,8 @@ func (a *analysis) onlyMarks(p *pdfPage) bool {
 		return false
 	}
 	for _, img := range p.Images {
-		if img.X1-img.X0 > p.Width/3 || img.Y1-img.Y0 > p.Height/3 {
+		w, h := img.X1-img.X0, img.Y1-img.Y0
+		if h > p.Height/3 || w > p.Width*0.6 || w*h > p.Width*p.Height*0.12 {
 			return false
 		}
 	}
@@ -1869,7 +1870,7 @@ func (a *analysis) isTitlePage(p *pdfPage, lines []*pdfLine) bool {
 		return false
 	}
 	if names := a.bookNames(); len(names) > 0 && !namesAny(pageText(lines), names) {
-		if a.setAsText(p, lines) || a.headsLaterPages(p, lines[0]) {
+		if a.setAsText(p, lines) || a.headsLaterPages(p, lines[0]) || (a.frontNotice() > 0 && p.Number > a.frontNotice()) {
 			return false
 		}
 	}
@@ -1987,10 +1988,12 @@ func (a *analysis) countWords() {
 				// The last word of a line may be broken; the first may be
 				// the end of one. Nor is a word on either side of a still
 				// space known to be whole.
-				if (i == len(fields)-1 && strings.HasSuffix(f, "-")) || strings.ContainsRune(f, stillMark) {
+				lastR, _ := utf8.DecodeLastRuneInString(f)
+				if (i == len(fields)-1 && isHyphenRune(lastR)) || strings.ContainsRune(f, stillMark) {
 					continue
 				}
-				w := strings.ToLower(strings.TrimFunc(f, func(r rune) bool { return !unicode.IsLetter(r) && r != '-' }))
+				w := strings.ReplaceAll(f, "\u00ad", "")
+				w = strings.ToLower(strings.TrimFunc(w, func(r rune) bool { return !unicode.IsLetter(r) && r != '-' }))
 				w = strings.Trim(w, "-")
 				if w != "" {
 					a.words[w]++

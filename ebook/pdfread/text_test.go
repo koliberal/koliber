@@ -357,3 +357,73 @@ func TestSmallCapsFaceNames(t *testing.T) {
 		}
 	}
 }
+
+func TestOpeningQuoteDropCapStartsItsLine(t *testing.T) {
+	quote := row{font: "Garamond", size: 34, baseline: 115, glyphs: []glyph{{c: "“", x0: 55, x1: 68}}}
+	first := row{font: "Garamond", size: 12, baseline: 100, glyphs: glyphsOf("Xhorxhjani” krenohej me të.", 69, 5.5)}
+	second := row{font: "Garamond", size: 12, baseline: 115, glyphs: glyphsOf("Frenku shkoi herët atje.", 69, 5.5)}
+	third := row{font: "Garamond", size: 12, baseline: 130, glyphs: glyphsOf("Zuri një vend pranë derës.", 56, 5.5)}
+	doc, err := parseStext(strings.NewReader(stextXML(first, quote, second, third)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := doc.Pages[0].Lines
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines", len(lines))
+	}
+	if got := lines[0].Text(); got != "“Xhorxhjani” krenohej me të." {
+		t.Errorf("first line %q", got)
+	}
+	if got := lines[1].Text(); got != "Frenku shkoi herët atje." || lines[1].X0 > 56.1 {
+		t.Errorf("second line %q from %.1f", got, lines[1].X0)
+	}
+}
+
+func TestSpacedDropCapKeepsSpaceAndUsesInkWidth(t *testing.T) {
+	letter := row{font: "Garamond", size: 35, baseline: 115, glyphs: []glyph{{c: "I", x0: 60, x1: 70}, {c: " ", x0: 70, x1: 80}}}
+	first := row{font: "Garamond", size: 12, baseline: 100, glyphs: glyphsOf("lënë vetëm në dhomë,", 71, 5.5)}
+	second := row{font: "Garamond", size: 12, baseline: 115, glyphs: glyphsOf("ai kishte qartësuar idetë.", 71, 5.5)}
+	third := row{font: "Garamond", size: 12, baseline: 130, glyphs: glyphsOf("Pastaj doli në korridor.", 42, 5.5)}
+	doc, err := parseStext(strings.NewReader(stextXML(first, letter, second, third)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := doc.Pages[0].Lines
+	if len(lines) != 3 {
+		t.Fatalf("got %d lines", len(lines))
+	}
+	if got := lines[0].Text(); got != "I lënë vetëm në dhomë," {
+		t.Errorf("first line %q, want %q", got, "I lënë vetëm në dhomë,")
+	}
+}
+
+func TestTabbedDialogueDashAndTwoSuperscriptsOnOneLine(t *testing.T) {
+	dash := row{font: "Times", size: 10.5, baseline: 100, glyphs: []glyph{{c: "-", x0: 74, x1: 80}}}
+	speech := row{font: "Garamond", size: 12.8, baseline: 100, glyphs: glyphsOf("Në atë kohë të luftës,", 93, 5.5)}
+	next := row{font: "Garamond", size: 12.8, baseline: 115, glyphs: glyphsOf("krejt e zakonshme në qytet.", 56, 5.5)}
+	sup1 := row{font: "Garamond", size: 7, baseline: 108, glyphs: glyphsOf("21", 110, 4)}
+	sup2 := row{font: "Garamond", size: 7, baseline: 108, glyphs: glyphsOf("22", 180, 4)}
+	doc, err := parseStext(strings.NewReader(stextXML(dash, speech, next, sup1, sup2)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := doc.Pages[0].Lines
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2", len(lines))
+	}
+	if got := lines[0].Text(); got != "- Në atë kohë të luftës," {
+		t.Errorf("line 0 = %q", got)
+	}
+	if len(lines[0].Gaps) != 0 {
+		t.Errorf("dialogue dash recorded table gap: %+v", lines[0].Gaps)
+	}
+	supers := 0
+	for _, s := range lines[1].Spans {
+		if s.Super {
+			supers++
+		}
+	}
+	if supers != 2 {
+		t.Errorf("got %d superscripts on line 1, want 2: %q", supers, lines[1].Text())
+	}
+}

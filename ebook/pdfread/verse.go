@@ -41,6 +41,29 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 			break
 		}
 	}
+	// A page whose lines are mostly centred with varying left edges is a
+	// centred display page (such as an "also by the author" list), not verse.
+	textLines, centredLines := 0, 0
+	minX0, maxX0 := math.Inf(1), math.Inf(-1)
+	for i, l := range lines {
+		if r.headingCandidate(p, l) || r.positionalTitle(p, lines, i) || !r.isTextLine(l) || tables[l] != nil {
+			continue
+		}
+		textLines++
+		if r.centred(p, l) {
+			centredLines++
+		}
+		if l.X0 < minX0 {
+			minX0 = l.X0
+		}
+		if l.X0 > maxX0 {
+			maxX0 = l.X0
+		}
+	}
+	if textLines >= 3 && centredLines*2 >= textLines && maxX0-minX0 > r.bodySize {
+		return false
+	}
+	letterItems := letterListLines(lines)
 	maxGap := r.pitch * 1.3
 	if r.paraGap > r.pitch+0.5 && r.paraGap-0.5 < maxGap {
 		maxGap = r.paraGap - 0.5
@@ -54,6 +77,9 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 			continue
 		}
 		if tables[a] != nil || tables[b] != nil {
+			continue
+		}
+		if letterItems[b] {
 			continue
 		}
 		if gap := b.Baseline - a.Baseline; gap < r.lineSize(a)*0.5 || gap > maxGap {
@@ -300,6 +326,33 @@ func startsLowercase(text string) bool {
 
 // numberRe matches the number a numbered line opens with.
 var numberRe = regexp.MustCompile(`^\s*([0-9]{1,3})[.)]\s+`)
+
+// letterItemRe matches a single-letter (or Albanian digraph) list marker such
+// as "a. " or "b) ".
+var letterItemRe = regexp.MustCompile(`^\s*(dh|gj|ll|nj|rr|sh|th|xh|zh|[\p{Ll}])[.)]\s+\S`)
+
+// letterListLines finds lines opening items of a lettered list on a page (at
+// least three distinct markers, including a, b, or c).
+func letterListLines(lines []*pdfLine) map[*pdfLine]bool {
+	seen := map[string]bool{}
+	var matched []*pdfLine
+	for _, l := range lines {
+		m := letterItemRe.FindStringSubmatch(l.Text())
+		if m == nil || seen[m[1]] {
+			continue
+		}
+		seen[m[1]] = true
+		matched = append(matched, l)
+	}
+	if len(matched) < 3 || (!seen["a"] && !seen["b"] && !seen["c"]) {
+		return nil
+	}
+	out := make(map[*pdfLine]bool, len(matched))
+	for _, l := range matched {
+		out[l] = true
+	}
+	return out
+}
 
 // numberedItems reads a block of short lines as a numbered list when each line
 // opens with the number after the one before, three at least, and a line that

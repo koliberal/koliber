@@ -130,6 +130,7 @@ func (a *analysis) readBlocks() ([]Block, []Note) {
 	r.blocks = r.finish(r.blocks)
 	r.tagLanguages(r.blocks)
 	r.wireNotes()
+	r.coalesceAllRuns(r.blocks)
 	return r.blocks, r.notes
 }
 
@@ -155,11 +156,13 @@ func (r *reader) readPage(p *pdfPage) {
 	body, noteLines := r.splitNotes(p)
 	r.readNotes(p, noteLines)
 	// Display pages stand before the text: before its first title, and in a
-	// book with no titles, no later than the page its text begins on.
-	// A table is never a display page: a cast set in two columns before
-	// the text is a table under its title.
+	// book with no titles, no later than the page its text begins on. In a
+	// book with titles, a standalone dedication or epigraph may still stand
+	// after a front table or praise pages before the first heading opens.
 	tables := r.findTables(p, body)
-	if !r.seenHeading && (r.rep.TextStart == 0 || p.Number <= r.rep.TextStart) && len(tables) == 0 && r.displayPage(p, body) {
+	beforeProse := r.rep.TextStart == 0 || p.Number <= r.rep.TextStart ||
+		(len(r.headingLevel) > 0 && r.cur == nil && !r.prevPageWasProse(p))
+	if !r.seenHeading && beforeProse && len(tables) == 0 && r.displayPage(p, body) {
 		return
 	}
 	if n := r.openingEpigraph(p, body); n > 0 {
@@ -471,7 +474,7 @@ func (r *reader) classify(p *pdfPage, l *pdfLine) lineClass {
 		return clsBullet
 	}
 	startsAtIndent := r.indent > 0 && math.Abs(l.X0-(left+r.indent)) < 1.2
-	if !startsAtIndent && l.X0 > left+r.bodySize && l.X1 < right-r.bodySize && math.Abs(center-mid) < r.bodySize*0.6 {
+	if !startsAtIndent && l.X0 > left+r.bodySize && l.X1 < right-r.bodySize && math.Abs(center-mid) <= r.bodySize*0.8 {
 		return clsCentered
 	}
 	if math.Abs(l.X1-right) < math.Max(1.5, r.bodySize*0.35) && l.X0 > left+(right-left)*0.4 {
@@ -572,8 +575,11 @@ func (r *reader) line(p *pdfPage, l *pdfLine, lines []*pdfLine) {
 
 	// Running text.
 	if r.cur == nil && r.interrupted != nil && r.resumes(p, l) {
+		cut := r.interrupted
 		r.interrupted = nil
-		r.cur = &builder{kind: KindParagraph, key: lineKey(l), page: p.Number, lastPage: p, lines: []*pdfLine{l}, continued: true}
+		if rest := r.mendAcrossFigure(cut, l); rest != nil {
+			r.cur = &builder{kind: KindParagraph, key: lineKey(rest), page: p.Number, lastPage: p, lines: []*pdfLine{rest}, continued: true}
+		}
 		return
 	}
 	if r.cur != nil && (r.cur.kind == KindParagraph || r.cur.kind == KindQuote) && r.continues(p, l) {
@@ -651,9 +657,40 @@ func (r *reader) continues(p *pdfPage, l *pdfLine) bool {
 		_, right := r.measure(r.cur.lastPage)
 		return !r.wrapEnds(last, right, l)
 	}
-	edge, _ := r.textEdge(r.cur.lastPage)
+	edge := r.blockEdge(r.cur)
 	full := last.inkEnd() >= edge-r.bodySize*1.2
 	return full || hyphenated(last.Text())
+}
+
+// blockEdge is the right edge of the measure cur is set to: usually the
+// page's text edge, or the narrower edge of an inset justified passage when
+// three or more of its lines align there.
+func (r *reader) blockEdge(cur *builder) float64 {
+	edge, _ := r.textEdge(cur.lastPage)
+	if len(cur.lines) < 3 {
+		return edge
+	}
+	var maxEnd float64
+	for _, l := range cur.lines {
+		if l.page == cur.lastPage {
+			if e := l.inkEnd(); e > maxEnd {
+				maxEnd = e
+			}
+		}
+	}
+	if maxEnd == 0 || maxEnd >= edge-r.bodySize*0.8 {
+		return edge
+	}
+	aligned := 0
+	for _, l := range cur.lines {
+		if l.page == cur.lastPage && math.Abs(l.inkEnd()-maxEnd) <= 2.0 {
+			aligned++
+		}
+	}
+	if aligned >= 3 {
+		return maxEnd
+	}
+	return edge
 }
 
 // raggedFlush reports whether a page sets its text ragged right in a book
@@ -718,6 +755,15 @@ func (r *reader) startsParagraph(p *pdfPage, l *pdfLine, left, right float64) bo
 	}
 	if r.indented && indent {
 		return true
+	}
+	// A new list item (e.g. "d. ...") opening at the same margin as the
+	// item before it starts a paragraph of its own even when the item above
+	// filled the measure.
+	if len(r.cur.lines) > 0 && listMarkRe.MatchString(r.cur.lines[0].Text()) && listMarkRe.MatchString(l.Text()) {
+		firstLeft, _ := r.measure(r.cur.lines[0].page)
+		if math.Abs(off-(r.cur.lines[0].X0-firstLeft)) <= r.bodySize*0.4 {
+			return true
+		}
 	}
 	if r.cur.lastPage == p && l.Baseline-last.Baseline > r.pitch*1.45 {
 		return true
@@ -925,7 +971,7 @@ func (r *reader) emit(b Block) {
 func (r *reader) runsOf(lines []*pdfLine) []Run {
 	var runs []Run
 	add := func(run Run) {
-		if n := len(runs); n > 0 && runs[n-1].Italic == run.Italic && runs[n-1].Bold == run.Bold &&
+		if n := len(runs); n > 0 && runs[n-1].page == run.page && runs[n-1].Italic == run.Italic && runs[n-1].Bold == run.Bold &&
 			runs[n-1].SmallCaps == run.SmallCaps && runs[n-1].Super == run.Super && runs[n-1].Note == 0 && run.Note == 0 && !run.Super {
 			runs[n-1].Text += run.Text
 			return
@@ -954,9 +1000,10 @@ func (r *reader) runsOf(lines []*pdfLine) []Run {
 			r.joinLines(&runs, lines[i+1])
 		}
 	}
-	// Collapse the doubled spaces print text is full of.
+	// Collapse the doubled spaces print text is full of, and drop any soft
+	// hyphens left inside words once line breaks have been mended.
 	for i := range runs {
-		runs[i].Text = collapseSpaces(runs[i].Text)
+		runs[i].Text = strings.ReplaceAll(collapseSpaces(runs[i].Text), "\u00ad", "")
 	}
 	if len(runs) > 0 {
 		runs[0].Text = strings.TrimLeftFunc(runs[0].Text, unicode.IsSpace)
@@ -1117,11 +1164,27 @@ func collapseSpaces(s string) string {
 // text set smaller than it, the first of which begins with a note's mark.
 func (r *reader) splitNotes(p *pdfPage) ([]*pdfLine, []*pdfLine) {
 	lines := r.contentLines(p)
+	noteSize := 0.0
+	for i := len(lines) - 1; i >= 0; i-- {
+		if strings.TrimSpace(lines[i].Text()) == "" {
+			continue
+		}
+		noteSize = r.lineSize(lines[i])
+		break
+	}
+	if noteSize == 0 || noteSize >= r.bodySize {
+		return lines, nil
+	}
 	cut := len(lines)
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := lines[i]
-		// Notes are set smaller than the text, by half a point or more.
-		if r.lineSize(l) >= r.bodySize || r.headingCandidate(p, l) {
+		if strings.TrimSpace(l.Text()) == "" {
+			cut = i
+			continue
+		}
+		// Notes are set smaller than the text, by half a point or more, and
+		// smaller too than a quoted letter or extract set above them.
+		if r.lineSize(l) >= r.bodySize || r.lineSize(l) > noteSize+0.6 || r.headingCandidate(p, l) {
 			break
 		}
 		cut = i
@@ -1298,24 +1361,33 @@ func (r *reader) wireNotes() {
 		return
 	}
 	used := make([]bool, len(r.notes))
-	r.eachRun(func(b *Block, run *Run) {
-		if !run.Super {
-			return
-		}
-		label := strings.TrimSpace(run.Text)
-		page := b.Page
-		if run.page > 0 {
-			page = run.page
-		}
-		n := r.findNote(label, page, used)
-		if n < 0 {
-			return
-		}
-		used[n] = true
-		run.Note = n + 1
-		run.Text = ""
-		run.Super = false
-	})
+	// Match same-page notes first so an unmatched superscript earlier in the
+	// book cannot steal a note from a later page; then allow next-page
+	// overflow for notes pushed to the following page.
+	for _, maxDelta := range []int{0, 1} {
+		r.eachRun(func(b *Block, run *Run) {
+			if !run.Super || run.Note > 0 {
+				return
+			}
+			label := strings.TrimSpace(run.Text)
+			page := b.Page
+			if run.page > 0 {
+				page = run.page
+			}
+			n := r.findNote(label, page, maxDelta, used)
+			if n < 0 {
+				return
+			}
+			used[n] = true
+			run.Note = n + 1
+			run.Text = ""
+			run.Super = false
+		})
+	}
+	// Symbol notes (*, **, †, ‡, §) are often set on the baseline at body
+	// size rather than raised as superscripts. Wire any still-unmatched
+	// symbol notes by finding their marks at the end of a word or sentence.
+	r.wireSymbolNotes(used)
 	for i, u := range used {
 		if !u {
 			r.rep.UnreferencedNotes = append(r.rep.UnreferencedNotes, r.notes[i].Label)
@@ -1347,6 +1419,141 @@ func (r *reader) wireNotes() {
 		}
 	}
 	sort.SliceStable(r.notes, func(i, j int) bool { return r.notes[i].Number < r.notes[j].Number })
+}
+
+func (r *reader) wireSymbolNotes(used []bool) {
+	hasSymbol := false
+	for i, n := range r.notes {
+		if !used[i] && isSymbolLabel(noteKey(n.Label)) {
+			hasSymbol = true
+			break
+		}
+	}
+	if !hasSymbol {
+		return
+	}
+	for _, maxDelta := range []int{0, 1} {
+		r.wireSymbolBlocks(r.blocks, maxDelta, used)
+	}
+}
+
+func (r *reader) wireSymbolBlocks(blocks []Block, maxDelta int, used []bool) {
+	for bi := range blocks {
+		b := &blocks[bi]
+		if len(b.Runs) > 0 {
+			b.Runs = r.wireSymbolRuns(b.Runs, b.Page, maxDelta, used)
+		}
+		for li := range b.Lines {
+			b.Lines[li] = r.wireSymbolRuns(b.Lines[li], b.Page, maxDelta, used)
+		}
+		for ri := range b.Cells {
+			for ci := range b.Cells[ri] {
+				b.Cells[ri][ci] = r.wireSymbolRuns(b.Cells[ri][ci], b.Page, maxDelta, used)
+			}
+		}
+		if len(b.Caption) > 0 {
+			b.Caption = r.wireSymbolRuns(b.Caption, b.Page, maxDelta, used)
+		}
+		if len(b.Children) > 0 {
+			r.wireSymbolBlocks(b.Children, maxDelta, used)
+		}
+	}
+}
+
+func (r *reader) wireSymbolRuns(runs []Run, blockPage, maxDelta int, used []bool) []Run {
+	var out []Run
+	changed := false
+	prevAnchor := false
+	for _, run := range runs {
+		if run.Note > 0 || run.Super || run.Text == "" {
+			out = append(out, run)
+			prevAnchor = false
+			continue
+		}
+		text := run.Text
+		page := blockPage
+		if run.page > 0 {
+			page = run.page
+		}
+		cursor := 0
+		for i := 0; i < len(text); {
+			ch, sz := utf8.DecodeRuneInString(text[i:])
+			if !isNoteSymbol(ch) {
+				i += sz
+				continue
+			}
+			end := i + sz
+			for end < len(text) {
+				nextCh, nextSz := utf8.DecodeRuneInString(text[end:])
+				if !isNoteSymbol(nextCh) {
+					break
+				}
+				end += nextSz
+			}
+			anchored := false
+			if i > cursor {
+				before, _ := utf8.DecodeLastRuneInString(text[:i])
+				anchored = isSymbolAnchor(before)
+			} else if i == 0 {
+				anchored = prevAnchor
+			}
+			cleanAfter := true
+			if end < len(text) {
+				after, _ := utf8.DecodeRuneInString(text[end:])
+				if unicode.IsLetter(after) || unicode.IsDigit(after) {
+					cleanAfter = false
+				}
+			}
+			if anchored && cleanAfter {
+				sym := text[i:end]
+				if n := r.findNote(sym, page, maxDelta, used); n >= 0 {
+					used[n] = true
+					if i > cursor {
+						part := run
+						part.Text = text[cursor:i]
+						out = append(out, part)
+					}
+					out = append(out, Run{Note: n + 1, page: run.page})
+					cursor = end
+					changed = true
+				}
+			}
+			i = end
+		}
+		if cursor < len(text) {
+			part := run
+			part.Text = text[cursor:]
+			out = append(out, part)
+			lastCh, _ := utf8.DecodeLastRuneInString(part.Text)
+			prevAnchor = isSymbolAnchor(lastCh)
+		} else {
+			prevAnchor = false
+		}
+	}
+	if !changed {
+		return runs
+	}
+	return out
+}
+
+func isNoteSymbol(r rune) bool {
+	return r == '*' || r == '†' || r == '‡' || r == '§'
+}
+
+func isSymbolLabel(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !isNoteSymbol(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func isSymbolAnchor(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune(".,;:!?…\"'”’»)]", r)
 }
 
 // eachRun visits every run of text in the book, in reading order: the runs of
@@ -1381,10 +1588,8 @@ func (r *reader) eachRun(fn func(*Block, *Run)) {
 	}
 }
 
-func (r *reader) findNote(label string, page int, used []bool) int {
-	// The block's page is where it begins; a reference late in a long
-	// paragraph can sit a page or two further on.
-	for p := page; p <= page+3; p++ {
+func (r *reader) findNote(label string, page, maxDelta int, used []bool) int {
+	for p := page; p <= page+maxDelta; p++ {
 		for i, n := range r.notes {
 			if !used[i] && n.Page == p && noteKey(n.Label) == noteKey(label) {
 				return i
@@ -1392,6 +1597,44 @@ func (r *reader) findNote(label string, page int, used []bool) int {
 		}
 	}
 	return -1
+}
+
+// coalesceAllRuns merges adjacent identically-styled runs that runsOf kept
+// separate across page boundaries so wireNotes could know each run's page.
+func (r *reader) coalesceAllRuns(blocks []Block) {
+	for i := range blocks {
+		b := &blocks[i]
+		if len(b.Runs) > 1 {
+			b.Runs = mergeRuns(b.Runs)
+		}
+		for li := range b.Lines {
+			if len(b.Lines[li]) > 1 {
+				b.Lines[li] = mergeRuns(b.Lines[li])
+			}
+		}
+		if len(b.Caption) > 1 {
+			b.Caption = mergeRuns(b.Caption)
+		}
+		if len(b.Children) > 0 {
+			r.coalesceAllRuns(b.Children)
+		}
+	}
+}
+
+// prevPageWasProse reports whether the immediately preceding page emitted
+// running prose, so a short closing page of an untitled preface is not taken
+// for a standalone dedication or epigraph.
+func (r *reader) prevPageWasProse(p *pdfPage) bool {
+	for i := len(r.blocks) - 1; i >= 0; i-- {
+		b := r.blocks[i]
+		if b.Page < p.Number-1 {
+			return false
+		}
+		if b.Page == p.Number-1 && b.Kind == KindParagraph && b.Role == RoleText {
+			return true
+		}
+	}
+	return false
 }
 
 // noteKey is what identifies a note's mark: its number when it has one,
@@ -1496,8 +1739,8 @@ func (r *reader) displayPage(p *pdfPage, lines []*pdfLine) bool {
 	last := lines[len(lines)-1]
 	lastText := strings.TrimSpace(last.Text())
 	cls := r.classify(p, last)
-	attributed := len(lines) > 1 && (cls == clsRight ||
-		(last.mainSpan().Italic && !lines[0].mainSpan().Italic) ||
+	attributed := len(lines) > 1 && ((cls == clsRight && r.classify(p, lines[0]) != clsRight) ||
+		(last.mainSpan().Italic != lines[0].mainSpan().Italic) ||
 		strings.HasPrefix(lastText, "—") || strings.HasPrefix(lastText, "–") || strings.HasPrefix(lastText, "-"))
 	if attributed {
 		quote := lines[:len(lines)-1]
@@ -1524,15 +1767,15 @@ func (r *reader) displayPage(p *pdfPage, lines []*pdfLine) bool {
 	}
 	// A title over text opens a chapter, whether its style or its place
 	// makes it one. Lines all in a display style are a title too, unless
-	// they end a sentence, which no title does: then they are a dedication
-	// set large.
+	// they end a sentence, which no title does, or are set flush right in
+	// mixed case in a one-off style: then they are a dedication set large.
 	titles := 0
 	for i, l := range lines {
 		if r.headingCandidate(p, l) || r.positionalTitle(p, lines, i) {
 			titles++
 		}
 	}
-	if titles > 0 && (titles < len(lines) || !endsSentence(r.runsOf(lines))) {
+	if titles > 0 && (titles < len(lines) || (!endsSentence(r.runsOf(lines)) && !r.rightSetDedication(p, lines))) {
 		return false
 	}
 	r.close()
@@ -1545,6 +1788,55 @@ func (r *reader) displayPage(p *pdfPage, lines []*pdfLine) bool {
 		}
 		r.emit(Block{Kind: KindParagraph, Role: RoleDedication, Runs: r.runsOf(lines[start:i]), Page: p.Number})
 		start = i
+	}
+	return true
+}
+
+// rightSetDedication reports whether lines set in a display style on a page
+// before the text are a flush-right dedication rather than a part or chapter
+// title: every line ends at the right edge (or at a shared right-aligned
+// edge in the right half of the page), stands well right of the left margin,
+// holds lowercase letters, and uses a style that does not recur on later pages.
+func (r *reader) rightSetDedication(p *pdfPage, lines []*pdfLine) bool {
+	if len(lines) == 0 || !strings.ContainsFunc(pageText(lines), unicode.IsLower) {
+		return false
+	}
+	left, right := r.measure(p)
+	mid := (left + right) / 2
+	tol := math.Max(1.5, r.bodySize*0.35)
+	minX1, maxX1 := math.Inf(1), math.Inf(-1)
+	allAtRight := true
+	allRightHalf := len(lines) >= 2
+	for _, l := range lines {
+		if l.X0 <= left+r.bodySize*2 {
+			return false
+		}
+		if math.Abs(l.X1-right) > tol {
+			allAtRight = false
+		}
+		if l.X0 <= mid || l.X1 < mid+(right-left)*0.25 {
+			allRightHalf = false
+		}
+		if l.X1 < minX1 {
+			minX1 = l.X1
+		}
+		if l.X1 > maxX1 {
+			maxX1 = l.X1
+		}
+	}
+	if !allAtRight && !(allRightHalf && maxX1-minX1 <= tol) {
+		return false
+	}
+	k := lineKey(lines[0])
+	for _, q := range r.doc.Pages[p.Number:] {
+		if r.excluded[q.Number] != "" {
+			continue
+		}
+		for _, ql := range r.contentLines(q) {
+			if lineKey(ql) == k {
+				return false
+			}
+		}
 	}
 	return true
 }
@@ -1592,6 +1884,99 @@ func (r *reader) figure(p *pdfPage, img *pdfImage, lines []*pdfLine) {
 	}
 	r.emit(b)
 	r.interrupted = cut
+}
+
+// mendAcrossFigure repairs a word broken by a hyphen right before an inline
+// figure: the remainder of the word is pulled off the first line after the
+// figure and joined onto the paragraph that stood before it. It returns the
+// trimmed continuation line, or nil if the whole line was consumed.
+func (r *reader) mendAcrossFigure(cut *builder, l *pdfLine) *pdfLine {
+	if len(cut.lines) == 0 {
+		return l
+	}
+	lastText := strings.TrimRight(cut.lines[len(cut.lines)-1].Text(), " ")
+	if !hyphenated(lastText) {
+		return l
+	}
+	idx := len(r.blocks) - 1
+	for idx >= 0 && r.blocks[idx].Kind == KindFigure {
+		idx--
+	}
+	if idx < 0 || r.blocks[idx].Kind != KindParagraph || len(r.blocks[idx].Runs) == 0 {
+		return l
+	}
+	lastRune, lastSize := utf8.DecodeLastRuneInString(lastText)
+	trimmedLast := lastText[:len(lastText)-lastSize]
+	before, _ := utf8.DecodeLastRuneInString(trimmedLast)
+	nextText := strings.TrimLeftFunc(l.Text(), unicode.IsSpace)
+	first, _ := utf8.DecodeRuneInString(nextText)
+	if !unicode.IsLetter(before) || !(unicode.IsLower(first) || (unicode.IsUpper(first) && unicode.IsUpper(before))) {
+		return l
+	}
+	var frag []Run
+	var fragText strings.Builder
+	var restSpans []*pdfSpan
+	inToken := false
+	doneToken := false
+	page := 0
+	if l.page != nil {
+		page = l.page.Number
+	}
+	for _, s := range l.Spans {
+		if doneToken {
+			restSpans = append(restSpans, s)
+			continue
+		}
+		t := s.Text
+		if !inToken {
+			t = strings.TrimLeftFunc(t, unicode.IsSpace)
+			if t == "" {
+				continue
+			}
+			inToken = true
+		}
+		if sp := strings.IndexFunc(t, unicode.IsSpace); sp >= 0 {
+			head := strings.ReplaceAll(t[:sp], "\u00ad", "")
+			if head != "" {
+				frag = append(frag, Run{Text: head, Italic: s.Italic, Bold: s.Bold, SmallCaps: s.SmallCaps, Super: s.Super, page: page})
+				fragText.WriteString(head)
+			}
+			tail := strings.TrimLeftFunc(t[sp:], unicode.IsSpace)
+			if tail != "" {
+				clone := *s
+				clone.Text = tail
+				restSpans = append(restSpans, &clone)
+			}
+			doneToken = true
+		} else {
+			head := strings.ReplaceAll(t, "\u00ad", "")
+			if head != "" {
+				frag = append(frag, Run{Text: head, Italic: s.Italic, Bold: s.Bold, SmallCaps: s.SmallCaps, Super: s.Super, page: page})
+				fragText.WriteString(head)
+			}
+		}
+	}
+	if len(frag) == 0 {
+		return l
+	}
+	prev := &r.blocks[idx]
+	prevLast := &prev.Runs[len(prev.Runs)-1]
+	if lastRune != '\u00ad' {
+		leftWord := lastWord(trimmedLast)
+		rightWord := firstWord(fragText.String())
+		if !r.keepHyphen(leftWord, rightWord) {
+			if pr, ps := utf8.DecodeLastRuneInString(prevLast.Text); isHyphenRune(pr) {
+				prevLast.Text = prevLast.Text[:len(prevLast.Text)-ps]
+			}
+		}
+	}
+	prev.Runs = mergeRuns(append(prev.Runs, frag...))
+	if len(restSpans) == 0 {
+		return nil
+	}
+	clone := *l
+	clone.Spans = restSpans
+	return &clone
 }
 
 // resumes reports whether a line of running text after a picture goes on

@@ -645,13 +645,21 @@ func attachDropCaps(lines []*pdfLine) []*pdfLine {
 			continue
 		}
 		// A drop cap is a letter, optionally preceded by an opening quote or
-		// dialogue dash (e.g. "“P" or "— N").
+		// dialogue dash (e.g. "“P" or "— N"), or a standalone opening
+		// quotation mark set several lines high before the first word.
 		core := strings.TrimLeft(text, "“”\"«»‘’„—–- ")
-		if core == "" || utf8.RuneCountInString(core) > 2 {
-			continue
+		isOpenQuote := core == "" && strings.ContainsRune("“\"«„‘", func() rune { r, _ := utf8.DecodeRuneInString(text); return r }()) && utf8.RuneCountInString(text) == 1
+		if !isOpenQuote {
+			if core == "" || utf8.RuneCountInString(core) > 2 {
+				continue
+			}
+			if r, _ := utf8.DecodeRuneInString(core); !unicode.IsLetter(r) {
+				continue
+			}
 		}
-		if r, _ := utf8.DecodeRuneInString(core); !unicode.IsLetter(r) {
-			continue
+		letterEnd := letter.InkX1
+		if letterEnd == 0 {
+			letterEnd = letter.X1
 		}
 		// The lines beside the letter: above its baseline, below its top,
 		// and starting to its right. The text they are set in is a half of
@@ -659,7 +667,7 @@ func attachDropCaps(lines []*pdfLine) []*pdfLine {
 		var host *pdfLine
 		var beside []*pdfLine
 		for _, h := range lines[:j] {
-			if gone[h] || h.Baseline < letter.Top || h.X0 < letter.X1-h.size()*0.5 || letter.Size < h.size()*2 {
+			if gone[h] || h.Baseline < letter.Top || h.X0 < letterEnd-h.size()*0.5 || letter.Size < h.size()*2 {
 				continue
 			}
 			if host == nil {
@@ -687,12 +695,18 @@ func attachDropCaps(lines []*pdfLine) []*pdfLine {
 			if gone[n] {
 				continue
 			}
-			if n.Baseline-l.Baseline < size*2.5 && n.X0 < letter.X1 {
+			if n.Baseline-l.Baseline < size*2.5 && n.X0 < letterEnd {
 				left = n.X0
 			}
 			break
 		}
-		letter.Text = text
+		// Preserve a real space after a single-letter word drop cap (e.g. "I "
+		// before "lënë"), while dropping stray padding around quotes or word starts.
+		if !isOpenQuote && strings.HasSuffix(letter.Text, " ") && letter.InkX1 > 0 && letter.X1-letter.InkX1 > size*0.2 {
+			letter.Text = text + " "
+		} else {
+			letter.Text = text
+		}
 		host.Spans = append([]*pdfSpan{letter}, host.Spans...)
 		finishLine(host, host.Baseline)
 		for _, b := range beside {
@@ -975,10 +989,13 @@ func mergeBaselines(lines []*pdfLine) []*pdfLine {
 			// A justified line with few, long words stretches its spaces
 			// well past an em, and MuPDF then reports the words as separate
 			// lines. Runs of one size on one baseline are one line up to a
-			// gap no word space reaches.
+			// gap no word space reaches. A dialogue dash tabbed before its
+			// line in a slightly smaller size belongs to that line too.
 			limit := size * 0.9
 			if math.Abs(prev.size()-l.size()) < 0.1 {
 				limit = size * 3
+			} else if isDialogueDash(prev.Text()) {
+				limit = size * 2.5
 			}
 			if math.Abs(prev.Baseline-l.Baseline) < size*0.25 && l.X0-prev.X1 < limit && l.X0 >= prev.X0 {
 				joinLine(prev, l)
@@ -1014,10 +1031,17 @@ func mergeBaselines(lines []*pdfLine) []*pdfLine {
 // and which ends or begins right beside it.
 func superscriptHost(lines []*pdfLine, l *pdfLine, attached map[*pdfLine]bool) *pdfLine {
 	text := strings.TrimSpace(l.Text())
-	if text == "" || utf8.RuneCountInString(text) > 4 {
+	if text == "" || utf8.RuneCountInString(text) > 4 || isDialogueDash(text) {
 		return nil
 	}
 	small := l.size()
+	// A fragment that already sits on a larger line's baseline is part of
+	// that row, not a superscript rising from the line below it.
+	for _, o := range lines {
+		if o != l && !attached[o] && small < o.size()*0.85 && math.Abs(o.Baseline-l.Baseline) < 1.0 {
+			return nil
+		}
+	}
 	for _, h := range lines {
 		if h == l || attached[h] {
 			continue
@@ -1044,9 +1068,14 @@ func insertSpans(host *pdfLine, spans []*pdfSpan) {
 	finishLine(host, host.Baseline)
 }
 
+func isDialogueDash(s string) bool {
+	t := strings.TrimSpace(s)
+	return t == "-" || t == "–" || t == "—"
+}
+
 func joinLine(prev, l *pdfLine) {
 	g := l.X0 - prev.X1
-	if g > math.Max(prev.size(), l.size())*0.8 {
+	if g > math.Max(prev.size(), l.size())*0.8 && !isDialogueDash(prev.Text()) {
 		prev.Gaps = append(prev.Gaps, gap{X0: prev.X1, X1: l.X0})
 	}
 	prev.Gaps = append(prev.Gaps, l.Gaps...)

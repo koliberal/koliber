@@ -151,3 +151,37 @@ func TestBookWithoutTitles(t *testing.T) {
 		t.Errorf("untitled chapters open on %v, want 5 and 10", got)
 	}
 }
+
+func TestMultiStillSpacesAndBrokenWordTailsAreMended(t *testing.T) {
+	p1 := filler(newPage(1), 4)
+	// Hyphenated line break producing "shme" on the next line must not add
+	// "shme" to the book's standalone vocabulary.
+	l0 := textLine(left, p1.y, 10, "Garamond", "Pamja e mrekullueshme dhe tejet e duk-")
+	stretch(l0, right)
+	p1.line(l0)
+	p1.line(textLine(left, p1.y, 10, "Garamond", "shme e qytetit pa krye e fund."))
+
+	// Multi-still-space cluster ("tej duk shmërisë"), single still-space where
+	// only the left part is a word ("pa rathënëse"), and line-start continuation
+	// after a hyphen ("mja-" / "ftue shme").
+	l1 := textLine(left, p1.y, 10, "Garamond", "Përtej tej duk shmërisë dhe pa rathënëse mja-")
+	stretch(l1, right)
+	for _, w := range []string{"tej duk", "duk shmërisë", "pa rathënëse"} {
+		at := strings.Index(l1.Spans[0].Text, w) + strings.Index(w, " ")
+		l1.Spans[0].Still = append(l1.Spans[0].Still, at)
+	}
+	p1.line(l1)
+
+	l2 := textLine(left, p1.y, 10, "Garamond", "ftue shme për të kuptuar pamjen.")
+	l2.Spans[0].Still = []int{strings.Index(l2.Spans[0].Text, "ftue shme") + len("ftue")}
+	p1.line(l2)
+	filler(p1, 4)
+
+	b := analyse(book(p1, filler(newPage(2), 8), filler(newPage(3), 8)), Hints{}, Options{})
+	got := blockTexts(b)
+	for _, want := range []string{"tejdukshmërisë", "parathënëse", "mjaftueshme"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("want %q in:\n%s", want, got)
+		}
+	}
+}

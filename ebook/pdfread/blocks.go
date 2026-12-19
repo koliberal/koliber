@@ -465,7 +465,7 @@ func (r *reader) classify(p *pdfPage, l *pdfLine) lineClass {
 	if breakRe.MatchString(text) {
 		return clsBreak
 	}
-	if r.headingCandidate(p, l) && r.apartOnPage(p, l) {
+	if (r.headingCandidate(p, l) || r.titleShaped(p, l)) && r.apartOnPage(p, l) {
 		if _, ok := r.headingLevel[lineKey(l)]; ok {
 			return clsHeading
 		}
@@ -2063,9 +2063,15 @@ func (r *reader) foldSubtitles() {
 		// alike. Headings stacked at the edge are a section's and its first
 		// subsection's.
 		if r.blocks[i].Kind == KindHeading && next.Kind == KindHeading && next.Level == r.blocks[i].Level &&
-			next.style == r.blocks[i].style && next.Page == r.blocks[i].Page && r.blocks[i].Centered && next.Centered {
-			next.Kind = KindSubtitle
-			continue
+			next.Page == r.blocks[i].Page && r.blocks[i].Centered && next.Centered {
+			if next.style == r.blocks[i].style {
+				next.Kind = KindSubtitle
+				continue
+			}
+			if r.blocks[i].Level == 1 && next.style.size < r.blocks[i].style.size {
+				next.Level = 2
+				continue
+			}
 		}
 		if next.Kind != KindLines || !next.Centered {
 			continue

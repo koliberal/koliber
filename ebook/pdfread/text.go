@@ -68,6 +68,10 @@ type pdfDocument struct {
 	Unmapped int
 	// Glyphs counts every glyph read, so Unmapped can be judged against it.
 	Glyphs int
+	// sourceImages holds each original PDF page's image placeholders in MuPDF
+	// order, so loadPDFImages matches them even when two-up spreads are split
+	// into separate pages.
+	sourceImages map[int][]*pdfImage
 }
 
 // pdfPage is one page.
@@ -207,11 +211,10 @@ func readPDFText(ctx context.Context, path string, opts Options) (*pdfDocument, 
 	}
 
 	var withImages []int
-	for _, p := range doc.Pages {
-		if len(p.Images) > 0 {
-			withImages = append(withImages, p.Number)
-		}
+	for n := range doc.sourceImages {
+		withImages = append(withImages, n)
 	}
+	sort.Ints(withImages)
 	if len(withImages) > 0 {
 		if err := loadPDFImages(ctx, bin, path, doc, withImages); err != nil {
 			return nil, err
@@ -234,6 +237,17 @@ type stextChar struct {
 	quad []float64
 }
 
+// rawPage holds one PDF page's glyphs and image boxes before lines are
+// assembled, so two-up spreads can be split down the fold before lines on
+// facing pages ever meet.
+type rawPage struct {
+	number int
+	width  float64
+	height float64
+	lines  [][]stextChar
+	images []*pdfImage
+}
+
 // parseStext reads MuPDF's structured text XML.
 //
 // The format is page > block > line > font > char, with image blocks beside
@@ -245,12 +259,12 @@ func parseStext(r io.Reader) (*pdfDocument, error) {
 	dec := xml.NewDecoder(&controlRefs{r: r})
 	dec.Strict = false
 	doc := &pdfDocument{}
-	var page *pdfPage
+	var cur *rawPage
+	var rawPages []rawPage
 	var lineChars []stextChar
 	var curFont string
 	var curSize float64
 	var lineDir, lineBox []float64
-	var rawLines [][]stextChar
 
 	for {
 		tok, err := dec.Token()
@@ -264,10 +278,11 @@ func parseStext(r io.Reader) (*pdfDocument, error) {
 		case xml.StartElement:
 			switch t.Name.Local {
 			case "page":
-				page = &pdfPage{Number: len(doc.Pages) + 1}
-				page.Width = attrFloat(t, "width")
-				page.Height = attrFloat(t, "height")
-				rawLines = nil
+				cur = &rawPage{
+					number: len(rawPages) + 1,
+					width:  attrFloat(t, "width"),
+					height: attrFloat(t, "height"),
+				}
 			case "line":
 				lineChars = lineChars[:0]
 				lineDir = attrFloats(attrValue(t, "dir"))
@@ -284,34 +299,292 @@ func parseStext(r io.Reader) (*pdfDocument, error) {
 				}
 				lineChars = append(lineChars, c)
 			case "image":
-				if page != nil {
+				if cur != nil {
 					bb := attrFloats(attrValue(t, "bbox"))
 					if len(bb) == 4 {
-						page.Images = append(page.Images, &pdfImage{X0: bb[0], Y0: bb[1], X1: bb[2], Y1: bb[3]})
+						cur.images = append(cur.images, &pdfImage{X0: bb[0], Y0: bb[1], X1: bb[2], Y1: bb[3]})
 					}
 				}
 			}
 		case xml.EndElement:
 			switch t.Name.Local {
 			case "line":
-				if len(lineChars) > 0 {
+				if cur != nil && len(lineChars) > 0 {
 					chars := append([]stextChar(nil), lineChars...)
 					turnLine(chars, lineDir, lineBox)
-					rawLines = append(rawLines, chars)
+					cur.lines = append(cur.lines, chars)
 				}
 			case "page":
-				if page != nil {
-					page.Lines = assembleLines(dropOverprints(rawLines))
-					for _, l := range page.Lines {
-						l.page = page
-					}
-					doc.Pages = append(doc.Pages, page)
+				if cur != nil {
+					rawPages = append(rawPages, *cur)
 				}
-				page = nil
+				cur = nil
 			}
 		}
 	}
+
+	for _, rp := range rawPages {
+		if len(rp.images) > 0 {
+			if doc.sourceImages == nil {
+				doc.sourceImages = map[int][]*pdfImage{}
+			}
+			doc.sourceImages[rp.number] = append([]*pdfImage(nil), rp.images...)
+		}
+	}
+	rawPages = splitSpreads(rawPages)
+	for i, rp := range rawPages {
+		page := &pdfPage{
+			Number: i + 1,
+			Width:  rp.width,
+			Height: rp.height,
+			Images: rp.images,
+		}
+		page.Lines = assembleLines(dropOverprints(rp.lines))
+		for _, l := range page.Lines {
+			l.page = page
+		}
+		doc.Pages = append(doc.Pages, page)
+	}
 	return doc, nil
+}
+
+// splitSpreads splits two-up reader spreads — two portrait book pages exported
+// side by side on one landscape sheet — down the vertical centerline before
+// line assembly. Left unsplit, lines on the verso and recto share baselines
+// across the binding gutter and look like a two-column table.
+//
+// Spreads are a document-level layout: a book either exports its interior
+// sheets as landscape spreads (sometimes with single portrait cover or end
+// pages) or it does not. A landscape sheet is split only when the document
+// holds multiple clean two-sided spreads of the same size with a clear gutter
+// around width/2 and virtually no text crossing the fold.
+func splitSpreads(pages []rawPage) []rawPage {
+	type sizeKey struct{ w, h int }
+	// Count non-empty sheets and find the commonest landscape sheet size.
+	nonEmpty := 0
+	landCounts := map[sizeKey]int{}
+	for _, rp := range pages {
+		if len(rp.lines) == 0 && len(rp.images) == 0 {
+			continue
+		}
+		nonEmpty++
+		if rp.height > 0 && rp.width > rp.height*1.15 && rp.width <= rp.height*2.1 {
+			k := sizeKey{int(math.Round(rp.width / 10)), int(math.Round(rp.height / 10))}
+			landCounts[k]++
+		}
+	}
+	var modal sizeKey
+	modalN := 0
+	for k, n := range landCounts {
+		if n > modalN {
+			modal, modalN = k, n
+		}
+	}
+	if modalN < 2 || modalN*2 < nonEmpty {
+		return pages
+	}
+	// Find exact modal width/height from the first matching sheet.
+	var spreadW, spreadH float64
+	for _, rp := range pages {
+		if rp.height > 0 && rp.width > rp.height*1.15 && rp.width <= rp.height*2.1 {
+			k := sizeKey{int(math.Round(rp.width / 10)), int(math.Round(rp.height / 10))}
+			if k == modal {
+				spreadW, spreadH = rp.width, rp.height
+				break
+			}
+		}
+	}
+	matchesSpreadSize := func(rp rawPage) bool {
+		return math.Abs(rp.width-spreadW) <= spreadW*0.05 && math.Abs(rp.height-spreadH) <= spreadH*0.05
+	}
+
+	type sheetCheck struct {
+		candidate bool
+		clean     bool
+		twoSided  bool
+	}
+	checks := make([]sheetCheck, len(pages))
+	textLand, cleanLand, twoSided := 0, 0, 0
+	for i, rp := range pages {
+		if !matchesSpreadSize(rp) {
+			continue
+		}
+		checks[i].candidate = true
+		if len(rp.lines) == 0 {
+			checks[i].clean = true
+			continue
+		}
+		textLand++
+		mid := rp.width / 2
+		cross, leftN, rightN := 0, 0, 0
+		leftMax, rightMin := math.Inf(-1), math.Inf(1)
+		var sizeSum float64
+		sizeN := 0
+		for _, line := range rp.lines {
+			sz := dominantSize(line)
+			if sz <= 0 {
+				continue
+			}
+			c, lMax, rMin, hasL, hasR := inspectSpreadLine(line, mid, sz)
+			if c {
+				cross++
+				continue
+			}
+			if hasL {
+				leftN++
+				if lMax > leftMax {
+					leftMax = lMax
+				}
+			}
+			if hasR {
+				rightN++
+				if rMin < rightMin {
+					rightMin = rMin
+				}
+			}
+			sizeSum += sz
+			sizeN++
+		}
+		if cross == 0 {
+			checks[i].clean = true
+			cleanLand++
+			if leftN >= 2 && rightN >= 2 && sizeN > 0 {
+				bodySz := sizeSum / float64(sizeN)
+				if mid-leftMax >= bodySz*0.8 && rightMin-mid >= bodySz*0.8 {
+					checks[i].twoSided = true
+					twoSided++
+				}
+			}
+		}
+	}
+	if twoSided < 2 || textLand == 0 || cleanLand*10 < textLand*8 {
+		return pages
+	}
+
+	out := make([]rawPage, 0, len(pages)*2)
+	for i, rp := range pages {
+		if !checks[i].candidate || !checks[i].clean {
+			out = append(out, rp)
+			continue
+		}
+		left, right := splitRawSpread(rp)
+		// Drop a leading blank verso on the very first sheet (so page 1 is
+		// recto, keeping facing-page parity) and a trailing blank recto on
+		// the last sheet, while keeping interior blank halves intact.
+		dropLeft := i == 0 && len(left.lines) == 0 && len(left.images) == 0
+		dropRight := i == len(pages)-1 && len(right.lines) == 0 && len(right.images) == 0
+		if !dropLeft {
+			out = append(out, left)
+		}
+		if !dropRight {
+			out = append(out, right)
+		}
+	}
+	return out
+}
+
+// inspectSpreadLine reports whether a raw MuPDF line genuinely crosses mid,
+// or instead lies on one half (or on both halves separated by a clear gutter
+// wider than two ems, when MuPDF joined lines across the fold).
+func inspectSpreadLine(line []stextChar, mid, sz float64) (crosses bool, leftMax, rightMin float64, hasLeft, hasRight bool) {
+	leftMax, rightMin = math.Inf(-1), math.Inf(1)
+	for _, c := range line {
+		if c.r == ' ' {
+			continue
+		}
+		if c.x0 < mid-sz*0.15 && c.x1 > mid+sz*0.15 {
+			return true, 0, 0, false, false
+		}
+		cx := (c.x0 + c.x1) / 2
+		if cx < mid {
+			hasLeft = true
+			if c.x1 > leftMax {
+				leftMax = c.x1
+			}
+		} else {
+			hasRight = true
+			if c.x0 < rightMin {
+				rightMin = c.x0
+			}
+		}
+	}
+	if hasLeft && hasRight && rightMin-leftMax < sz*2.0 {
+		return true, 0, 0, false, false
+	}
+	return false, leftMax, rightMin, hasLeft, hasRight
+}
+
+// splitRawSpread divides one landscape spread sheet at width/2 into left and
+// right portrait pages, shifting the right page's coordinates back to x = 0.
+func splitRawSpread(rp rawPage) (left, right rawPage) {
+	mid := rp.width / 2
+	left = rawPage{number: rp.number, width: mid, height: rp.height}
+	right = rawPage{number: rp.number, width: mid, height: rp.height}
+	for _, line := range rp.lines {
+		var lchars, rchars []stextChar
+		for _, c := range line {
+			cx := (c.x0 + c.x1) / 2
+			if cx < mid {
+				lchars = append(lchars, c)
+			} else {
+				rchars = append(rchars, shiftStextChar(c, -mid))
+			}
+		}
+		if hasNonSpace(lchars) {
+			left.lines = append(left.lines, trimTrailingSpaces(lchars))
+		}
+		if hasNonSpace(rchars) {
+			right.lines = append(right.lines, trimLeadingSpaces(rchars))
+		}
+	}
+	for _, img := range rp.images {
+		cx := (img.X0 + img.X1) / 2
+		if cx < mid {
+			left.images = append(left.images, img)
+		} else {
+			img.X0 -= mid
+			img.X1 -= mid
+			right.images = append(right.images, img)
+		}
+	}
+	return left, right
+}
+
+func shiftStextChar(c stextChar, dx float64) stextChar {
+	c.x0 += dx
+	c.x1 += dx
+	c.originX += dx
+	if len(c.quad) > 0 {
+		q := append([]float64(nil), c.quad...)
+		for i := 0; i+1 < len(q); i += 2 {
+			q[i] += dx
+		}
+		c.quad = q
+	}
+	return c
+}
+
+func hasNonSpace(chars []stextChar) bool {
+	for _, c := range chars {
+		if c.r != ' ' {
+			return true
+		}
+	}
+	return false
+}
+
+func trimTrailingSpaces(chars []stextChar) []stextChar {
+	for len(chars) > 0 && chars[len(chars)-1].r == ' ' {
+		chars = chars[:len(chars)-1]
+	}
+	return chars
+}
+
+func trimLeadingSpaces(chars []stextChar) []stextChar {
+	for len(chars) > 0 && chars[0].r == ' ' {
+		chars = chars[1:]
+	}
+	return chars
 }
 
 // dropOverprints removes every glyph that repeats one already drawn on the
@@ -1139,9 +1412,9 @@ func loadPDFImages(ctx context.Context, bin, path string, doc *pdfDocument, page
 	}
 	walk(root, 0)
 
-	for _, p := range doc.Pages {
-		srcs := byPage[p.Number]
-		for i, img := range p.Images {
+	for pageNum, imgs := range doc.sourceImages {
+		srcs := byPage[pageNum]
+		for i, img := range imgs {
 			if i >= len(srcs) {
 				break
 			}

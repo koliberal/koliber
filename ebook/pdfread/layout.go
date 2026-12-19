@@ -674,7 +674,7 @@ func (a *analysis) findFurniture() {
 		n := folioStyles[lineKey(l)]
 		return folioRe.MatchString(strings.TrimSpace(l.Text())) && n >= threshold && n*3 >= most
 	}
-	headStyles := map[styleKey]bool{}
+	headStyles := map[styleKey][]float64{}
 	heads := map[string]bool{}
 	for _, p := range a.doc.Pages {
 		for _, l := range p.Lines {
@@ -689,20 +689,35 @@ func (a *analysis) findFurniture() {
 			if isFolio(l) || (!numeral && len(pages[furnitureKey(l)]) >= threshold && (!a.isBodyLine(l) || a.isolatedFromText(p, l))) {
 				a.markFurniture(p, l)
 				if !isFolio(l) {
-					headStyles[lineKey(l)] = true
+					k := lineKey(l)
+					headStyles[k] = append(headStyles[k], l.Baseline)
 					heads[strings.TrimSpace(digitsRe.ReplaceAllString(text, ""))] = true
 				}
 			}
 		}
 	}
+	nearHeadBand := func(l *pdfLine) bool {
+		ys := headStyles[lineKey(l)]
+		if len(ys) == 0 {
+			return false
+		}
+		tol := math.Max(l.size()*1.2, 6)
+		for _, y := range ys {
+			if math.Abs(l.Baseline-y) <= tol {
+				return true
+			}
+		}
+		return false
+	}
 	// Running heads in a style no running text uses, wherever they repeat
-	// fewer times than the threshold.
+	// fewer times than the threshold, at the vertical position where the
+	// book's running heads actually sit.
 	for _, p := range a.doc.Pages {
 		for _, l := range p.Lines {
 			if a.furniture[l] || !inBand(p, l) || a.isBodyLine(l) {
 				continue
 			}
-			if headStyles[lineKey(l)] && a.isolatedFromText(p, l) {
+			if nearHeadBand(l) && a.isolatedFromText(p, l) {
 				a.markFurniture(p, l)
 				heads[strings.TrimSpace(digitsRe.ReplaceAllString(l.Text(), ""))] = true
 			}
@@ -1982,6 +1997,7 @@ func (a *analysis) countWords() {
 			continue
 		}
 		lines := a.contentLines(p)
+		prevHyphen := false
 		for _, l := range lines {
 			fields := strings.Fields(l.markedText())
 			for i, f := range fields {
@@ -1989,7 +2005,7 @@ func (a *analysis) countWords() {
 				// the end of one. Nor is a word on either side of a still
 				// space known to be whole.
 				lastR, _ := utf8.DecodeLastRuneInString(f)
-				if (i == len(fields)-1 && isHyphenRune(lastR)) || strings.ContainsRune(f, stillMark) {
+				if (i == 0 && prevHyphen) || (i == len(fields)-1 && isHyphenRune(lastR)) || strings.ContainsRune(f, stillMark) {
 					continue
 				}
 				w := strings.ReplaceAll(f, "\u00ad", "")
@@ -1998,6 +2014,12 @@ func (a *analysis) countWords() {
 				if w != "" {
 					a.words[w]++
 				}
+			}
+			if len(fields) > 0 {
+				lastR, _ := utf8.DecodeLastRuneInString(fields[len(fields)-1])
+				prevHyphen = isHyphenRune(lastR)
+			} else {
+				prevHyphen = false
 			}
 		}
 	}
@@ -2021,14 +2043,14 @@ func (l *pdfLine) markedText() string {
 
 // mendStillSpaces decides each space that moves the pen nothing. It joins
 // two halves of one word: where the book has the word whole elsewhere, or
-// where neither half is a word the book uses on its own, as in "mby tëse".
-// Where one half is a word the book knows, and the two are never written as
-// one, the space stays, as does a space with a run of another type beside
-// it, whose halves cannot be read whole. In a word broken at the line's end
-// the right half is a fragment: the space goes where the book has a word
-// that begins with both halves, and otherwise stays if the left half is a
-// word. On a page where such spaces are not rare, they are how the page sets
-// its word spaces, and all of them stay.
+// where at least one half is not a word the book uses on its own, as in
+// "mby tëse" or "pa rathënëse". Contiguous still spaces inside one run of
+// letters (such as discretionary hyphenation points in "tej duk shmërisë" or
+// "ku p ti-") are judged together as one cluster. Where both halves are words
+// the book knows, and the two are never written as one, the space stays, as
+// does a space with a run of another type beside it, whose halves cannot be
+// read whole. On a page where such spaces are not rare, they are how the page
+// sets its word spaces, and all of them stay.
 func (a *analysis) mendStillSpaces() {
 	for _, p := range a.doc.Pages {
 		var spaces, still int
@@ -2039,36 +2061,87 @@ func (a *analysis) mendStillSpaces() {
 			}
 		}
 		keep := still*20 > spaces
+		prevHyphen := false
 		for _, l := range p.Lines {
 			for si, s := range l.Spans {
 				if len(s.Still) == 0 {
 					continue
 				}
+				// Group contiguous still spaces that sit inside the same
+				// letter run (no non-letter between consecutive still spaces).
 				var b strings.Builder
 				from := 0
-				for _, at := range s.Still {
-					left := strings.ToLower(lastLetters(s.Text[:at]))
-					right := strings.ToLower(firstLetters(s.Text[at+1:]))
-					b.WriteString(s.Text[from:at])
-					from = at + 1
-					// A right half that runs into the hyphen ending the line is
-					// the start of a broken word, not a word: only the left
-					// half can say the space is one.
-					if si == len(l.Spans)-1 && hyphenated(s.Text[at+1:]) && !strings.ContainsRune(strings.TrimRight(s.Text[at+1:], " -\u00ad\u2010"), ' ') {
-						if keep || left == "" || (!a.wordBegins(left+right) && a.words[left] > 0) {
+				for idx := 0; idx < len(s.Still); {
+					end := idx + 1
+					for end < len(s.Still) && allLetters(s.Text[s.Still[end-1]+1:s.Still[end]]) {
+						end++
+					}
+					group := s.Still[idx:end]
+					idx = end
+
+					firstAt := group[0]
+					lastAt := group[len(group)-1]
+					firstPart := strings.ToLower(lastLetters(s.Text[:firstAt]))
+					parts := make([]string, 0, len(group)+1)
+					parts = append(parts, firstPart)
+					for k := 0; k < len(group)-1; k++ {
+						parts = append(parts, strings.ToLower(s.Text[group[k]+1:group[k+1]]))
+					}
+					lastPart := strings.ToLower(firstLetters(s.Text[lastAt+1:]))
+					parts = append(parts, lastPart)
+
+					// Does this cluster open the line as the tail of a word
+					// broken across the previous line?
+					startsCont := prevHyphen && si == 0 && allLetters(strings.TrimLeft(s.Text[:firstAt], " "))
+					// Does this cluster run into a hyphen ending the line?
+					tail := s.Text[lastAt+1:]
+					endsHyphen := si == len(l.Spans)-1 && hyphenated(tail) &&
+						!strings.ContainsRune(strings.TrimRight(tail, " -\u00ad\u2010"), ' ')
+
+					joined := strings.Join(parts, "")
+					keepGroup := keep || firstPart == "" || lastPart == ""
+					if !keepGroup {
+						switch {
+						case endsHyphen:
+							keepGroup = len(parts) == 2 && !startsCont && !a.wordBegins(joined) && a.words[firstPart] > 0
+						case a.words[joined] > 0:
+							keepGroup = false
+						case len(parts) >= 3:
+							// Multiple zero-advance spaces inside one run of
+							// letters on a page where they are rare are
+							// discretionary hyphenation points in one word.
+							keepGroup = false
+						default:
+							keepGroup = !startsCont && a.words[firstPart] > 0 && a.words[lastPart] > 0
+						}
+					}
+
+					for _, at := range group {
+						b.WriteString(s.Text[from:at])
+						if keepGroup {
 							b.WriteByte(' ')
 						}
-						continue
-					}
-					if keep || left == "" || right == "" || (a.words[left+right] == 0 && (a.words[left] > 0 || a.words[right] > 0)) {
-						b.WriteByte(' ')
+						from = at + 1
 					}
 				}
 				b.WriteString(s.Text[from:])
 				s.Text, s.Still = b.String(), nil
 			}
+			prevHyphen = hyphenated(l.Text())
 		}
 	}
+}
+
+func allLetters(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if !unicode.IsLetter(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // wordBegins reports whether the book writes a word that begins with prefix.

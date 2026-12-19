@@ -354,14 +354,17 @@ func letterListLines(lines []*pdfLine) map[*pdfLine]bool {
 	return out
 }
 
-// numberedItems reads a block of short lines as a numbered list when each line
-// opens with the number after the one before, three at least, and a line that
-// does not is the rest of an item that ran out of measure: a key or a set of
-// rules, which breaks its lines at the items, not a poem. Nil otherwise.
+// numberedItems reads a block of short lines as a numbered list when lines
+// open with ascending item numbers, three at least, and any unnumbered line
+// is the continuation of the item above it (either because the line above ran
+// to the measure, ended in a dash, or the continuation hangs indented beneath
+// it). Occasional skipped numbers (as in a publisher's backlist) are allowed
+// when most transitions step by one. Nil otherwise.
 func (r *reader) numberedItems(b *builder) []Block {
 	var groups [][]*pdfLine
 	var marks []string
-	next := 0
+	prevN := 0
+	consecutive := 0
 	for i, l := range b.lines {
 		m := numberRe.FindStringSubmatch(l.Text())
 		if m == nil {
@@ -370,21 +373,30 @@ func (r *reader) numberedItems(b *builder) []Block {
 			}
 			prev := b.lines[i-1]
 			left, right := r.measureOf(prev)
-			if prev.X1 < left+(right-left)*0.85 {
+			filled := prev.X1 >= left+(right-left)*0.85
+			hanging := l.X0 > prev.X0+r.bodySize
+			t := strings.TrimSpace(prev.Text())
+			afterDash := (strings.HasSuffix(t, "–") || strings.HasSuffix(t, "—") || strings.HasSuffix(t, "-")) && l.X0 >= prev.X0-1
+			if !filled && !hanging && !afterDash {
 				return nil
 			}
 			groups[len(groups)-1] = append(groups[len(groups)-1], l)
 			continue
 		}
 		n, _ := strconv.Atoi(m[1])
-		if i > 0 && n != next {
-			return nil
+		if len(groups) > 0 {
+			if n <= prevN || n > prevN+5 {
+				return nil
+			}
+			if n == prevN+1 {
+				consecutive++
+			}
 		}
-		next = n + 1
+		prevN = n
 		groups = append(groups, []*pdfLine{l})
 		marks = append(marks, m[1])
 	}
-	if len(groups) < 3 {
+	if len(groups) < 3 || consecutive*2 < len(groups)-1 {
 		return nil
 	}
 	items := make([]Block, 0, len(groups))

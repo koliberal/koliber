@@ -375,3 +375,32 @@ func TestCentredBookListIsNotVerse(t *testing.T) {
 		}
 	}
 }
+
+func TestNumberedListWithHangingContinuationAndSkippedNumber(t *testing.T) {
+	p := newPage(2).at(60)
+	p.heading(12, "Garamond", "VERBA MUNDI", true)
+	p.y += pitch
+	p.line(textLine(left+5, p.y, 10, "Garamond", "1. Eqrem Çabej Shqiptarët midis Perëndimit"))
+	p.line(textLine(left+5, p.y, 10, "Garamond", "2. Gabriel Partos Bota që erdhi"))
+	p.line(textLine(left+5, p.y, 10, "Garamond", "3. Amik Kasoruho Një ankth gjysmëshekullor –"))
+	p.line(textLine(left+80, p.y, 10, "Garamond", "Shqipëria e Enver Hoxhës"))
+	p.line(textLine(left+5, p.y, 10, "Garamond", "4. Vittorio Messori Hipoteza mbi Krishtin"))
+	p.line(textLine(left+5, p.y, 10, "Garamond", "7. Ardian Vehbiu Kulla e Sahatit"))
+
+	b := analyse(book(filler(newPage(1), 10), p, filler(newPage(3), 10), filler(newPage(4), 10)), Hints{}, Options{})
+	var items []string
+	for _, bl := range b.Blocks {
+		if bl.Page == 2 && bl.Kind == KindVerse {
+			t.Fatalf("numbered catalog read as verse: %s", kinds(b))
+		}
+		if bl.Page == 2 && bl.Kind == KindListItem && bl.Ordered {
+			items = append(items, bl.Marker+": "+bl.Text())
+		}
+	}
+	if len(items) != 5 {
+		t.Fatalf("got %d list items %q, want 5", len(items), items)
+	}
+	if !strings.Contains(items[2], "Shqipëria e Enver Hoxhës") {
+		t.Errorf("hanging continuation not joined to item 3: %q", items[2])
+	}
+}

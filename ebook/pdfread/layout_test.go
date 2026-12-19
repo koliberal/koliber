@@ -1281,3 +1281,58 @@ func TestRightSetDedicationAfterCopyrightPreserved(t *testing.T) {
 		t.Fatalf("dedication after copyright not preserved: blocks=%+v excluded=%+v", b.Blocks[:min(4, len(b.Blocks))], b.Report.Excluded)
 	}
 }
+
+func TestHeadingAtTextTopNotEatenAsRunningHead(t *testing.T) {
+	// Running heads sit at y=36 in 9pt Garamond across body pages. A lone
+	// section title at the top of the text block (y=72) in the same 9pt style
+	// sits far below the running-head band and must not be stripped as furniture.
+	var pages []*page
+	for n := 1; n <= 6; n++ {
+		p := newPage(n)
+		p.line(textLine(left, 36, 9, "Garamond", "Kulla e Sahatit"))
+		p.at(72)
+		filler(p, 8)
+		pages = append(pages, p)
+	}
+	last := newPage(7).at(72)
+	last.line(textLine(160, 72, 9, "Garamond", "ALBUME PIKTURASH"))
+	last.at(102)
+	filler(last, 4)
+	pages = append(pages, last)
+
+	b := analyse(book(pages...), Hints{}, Options{})
+	for _, h := range b.Report.RunningHeads {
+		if h == "ALBUME PIKTURASH" {
+			t.Fatalf("heading at text top was stripped as running head: %v", b.Report.RunningHeads)
+		}
+	}
+	if !strings.Contains(blockTexts(b), "ALBUME PIKTURASH") {
+		t.Fatalf("ALBUME PIKTURASH missing from blocks")
+	}
+}
+
+func TestStackedChapterHeadingsDemoteSmallerSubheading(t *testing.T) {
+	ch1 := newPage(1).at(72).heading(18, "Garamond-Bold", "Kulla e Sahatit", true).prose(12)
+	p2 := filler(newPage(2), 10)
+	p3 := newPage(3).at(72)
+	p3.heading(14, "Garamond", "BOTIME ÇABEJ", true)
+	p3.y += pitch
+	p3.heading(11, "Garamond", "VERBA MUNDI", true)
+	p3.y += pitch
+	p3.prose(8)
+	p4 := newPage(4).at(72).heading(11, "Garamond", "EXCIPERE", true).prose(8)
+
+	b := analyse(book(ch1, p2, p3, p4), Hints{}, Options{})
+	var cabeLvl, verbaLvl int
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading && bl.Text() == "BOTIME ÇABEJ" {
+			cabeLvl = bl.Level
+		}
+		if bl.Kind == KindHeading && bl.Text() == "VERBA MUNDI" {
+			verbaLvl = bl.Level
+		}
+	}
+	if cabeLvl != 1 || verbaLvl != 2 {
+		t.Fatalf("BOTIME ÇABEJ level=%d, VERBA MUNDI level=%d; want 1 and 2", cabeLvl, verbaLvl)
+	}
+}

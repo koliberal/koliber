@@ -427,3 +427,135 @@ func TestTabbedDialogueDashAndTwoSuperscriptsOnOneLine(t *testing.T) {
 		t.Errorf("got %d superscripts on line 1, want 2: %q", supers, lines[1].Text())
 	}
 }
+
+func stextMultiPageXML(pages []struct {
+	w, h   float64
+	rows   []row
+	images [][4]float64
+}) string {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0"?><document>`)
+	for i, p := range pages {
+		b.WriteString(`<page id="page` + strconv.Itoa(i+1) + `" width="` + ftoa(p.w) + `" height="` + ftoa(p.h) + `">`)
+		if len(p.rows) > 0 {
+			b.WriteString(`<block>`)
+			for _, r := range p.rows {
+				b.WriteString(`<line><font name="` + r.font + `" size="` + ftoa(r.size) + `">`)
+				top := r.baseline - r.size*0.75
+				for _, g := range r.glyphs {
+					b.WriteString(`<char quad="` + ftoa(g.x0) + " " + ftoa(top) + " " + ftoa(g.x1) + " " + ftoa(top) + " " +
+						ftoa(g.x0) + " " + ftoa(r.baseline) + " " + ftoa(g.x1) + " " + ftoa(r.baseline) +
+						`" x="` + ftoa(g.x0) + `" y="` + ftoa(r.baseline) + `" c="` + g.c + `"/>`)
+				}
+				b.WriteString(`</font></line>`)
+			}
+			b.WriteString(`</block>`)
+		}
+		for _, bb := range p.images {
+			b.WriteString(`<image bbox="` + ftoa(bb[0]) + " " + ftoa(bb[1]) + " " + ftoa(bb[2]) + " " + ftoa(bb[3]) + `"/>`)
+		}
+		b.WriteString(`</page>`)
+	}
+	b.WriteString(`</document>`)
+	return b.String()
+}
+
+func TestTwoUpSpreadsAreSplit(t *testing.T) {
+	type pg = struct {
+		w, h   float64
+		rows   []row
+		images [][4]float64
+	}
+	// Three landscape sheets (800×600 = two 400×600 portrait pages side by side):
+	// Sheet 1: blank verso + right title/image (leading blank verso dropped).
+	// Sheet 2: two full pages with mirrored margins around x=400.
+	// Sheet 3: left closing page + blank recto (trailing blank recto dropped).
+	xmlStr := stextMultiPageXML([]pg{
+		{
+			w: 800, h: 600,
+			rows: []row{
+				{font: "Garamond", size: 12, baseline: 120, glyphs: glyphsOf("Kulla e Sahatit", 460, 5.5)},
+			},
+			images: [][4]float64{{520, 300, 620, 360}},
+		},
+		{
+			w: 800, h: 600,
+			rows: []row{
+				{font: "Garamond", size: 11, baseline: 80, glyphs: glyphsOf("Rreshti i parë majtas.", 58, 5.5)},
+				{font: "Garamond", size: 11, baseline: 96, glyphs: glyphsOf("Rreshti i dytë majtas.", 58, 5.5)},
+				{font: "Garamond", size: 11, baseline: 80, glyphs: glyphsOf("Rreshti i parë djathtas.", 458, 5.5)},
+				{font: "Garamond", size: 11, baseline: 96, glyphs: glyphsOf("Rreshti i dytë djathtas.", 458, 5.5)},
+			},
+		},
+		{
+			w: 800, h: 600,
+			rows: []row{
+				{font: "Garamond", size: 11, baseline: 80, glyphs: glyphsOf("Faqja e tretë majtas.", 58, 5.5)},
+				{font: "Garamond", size: 11, baseline: 96, glyphs: glyphsOf("Vazhdon teksti majtas.", 58, 5.5)},
+				{font: "Garamond", size: 11, baseline: 80, glyphs: glyphsOf("Faqja e katërt djathtas.", 458, 5.5)},
+				{font: "Garamond", size: 11, baseline: 96, glyphs: glyphsOf("Vazhdon teksti djathtas.", 458, 5.5)},
+			},
+		},
+		{
+			w: 800, h: 600,
+			rows: []row{
+				{font: "Garamond", size: 11, baseline: 80, glyphs: glyphsOf("Fundi i librit.", 58, 5.5)},
+			},
+		},
+	})
+	doc, err := parseStext(strings.NewReader(xmlStr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 4 sheets -> 8 halves minus leading blank verso (sheet 1 left) and trailing blank recto (sheet 4 right) = 6 pages.
+	if len(doc.Pages) != 6 {
+		t.Fatalf("got %d pages, want 6", len(doc.Pages))
+	}
+	for i, p := range doc.Pages {
+		if p.Number != i+1 || p.Width != 400 || p.Height != 600 {
+			t.Errorf("page %d: number=%d size=%.0f×%.0f, want %d 400×600", i, p.Number, p.Width, p.Height, i+1)
+		}
+	}
+	// Sheet 1 right became page 1, with coordinates and image shifted by -400.
+	if got := doc.Pages[0].Lines[0].X0; got != 60 {
+		t.Errorf("page 1 line X0 = %.1f, want 60", got)
+	}
+	if len(doc.Pages[0].Images) != 1 || doc.Pages[0].Images[0].X0 != 120 {
+		t.Errorf("page 1 images = %+v, want 1 image at X0=120", doc.Pages[0].Images)
+	}
+	// sourceImages preserves original PDF sheet 1 mapping pointing to the same pdfImage struct.
+	if len(doc.sourceImages[1]) != 1 || doc.sourceImages[1][0] != doc.Pages[0].Images[0] {
+		t.Errorf("sourceImages[1] did not keep pointer to split image")
+	}
+	// Sheet 2 split into page 2 (left) and page 3 (right, shifted by -400).
+	if got := doc.Pages[1].Lines[0].Text(); got != "Rreshti i parë majtas." {
+		t.Errorf("page 2 line 0 = %q", got)
+	}
+	if got := doc.Pages[2].Lines[0].Text(); got != "Rreshti i parë djathtas." {
+		t.Errorf("page 3 line 0 = %q", got)
+	}
+	if got := doc.Pages[2].Lines[0].X0; got != 58 {
+		t.Errorf("page 3 line 0 X0 = %.1f, want 58", got)
+	}
+}
+
+func TestLandscapePageWithCrossingTextIsNotSplit(t *testing.T) {
+	type pg = struct {
+		w, h   float64
+		rows   []row
+		images [][4]float64
+	}
+	lineAcross := glyphsOf("Ky është një rresht i gjatë që kalon qartë përmes mesit të faqes horizontale.", 60, 8)
+	xmlStr := stextMultiPageXML([]pg{
+		{w: 800, h: 600, rows: []row{{font: "Garamond", size: 12, baseline: 80, glyphs: lineAcross}}},
+		{w: 800, h: 600, rows: []row{{font: "Garamond", size: 12, baseline: 80, glyphs: lineAcross}}},
+		{w: 800, h: 600, rows: []row{{font: "Garamond", size: 12, baseline: 80, glyphs: lineAcross}}},
+	})
+	doc, err := parseStext(strings.NewReader(xmlStr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Pages) != 3 || doc.Pages[0].Width != 800 {
+		t.Fatalf("landscape pages with crossing text were split: %d pages width=%.0f", len(doc.Pages), doc.Pages[0].Width)
+	}
+}

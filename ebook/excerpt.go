@@ -408,7 +408,7 @@ h1 + .contributor, .subtitle + .contributor, .work-form + .contributor { margin-
 	b.WriteString(".publisher { font-size: 0.95em; }\n.place { font-size: 0.85em; margin-top: 0.3em; }\n")
 	b.WriteString(`.rights { font-size: 0.85em; line-height: 1.5; }
 .rights p { margin: 0.9em 0 0; }
-.rights .work, .rights .credit { margin-top: 0.2em; }
+.rights .work, .rights .credit, .rights .prior-edition + .prior-edition { margin-top: 0.2em; }
 .rights .edition, .rights .isbn { margin-top: 2em; }
 </style></head><body>
 `)

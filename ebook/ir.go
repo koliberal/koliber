@@ -305,6 +305,13 @@ const (
 	RoleCoverArtist = "cov"
 )
 
+// PriorEdition names an earlier edition of the book, credited on the rights
+// page in order (first, second, third…).
+type PriorEdition struct {
+	Publisher string `json:"publisher"`
+	Year      string `json:"year,omitempty"`
+}
+
 // Metadata is everything the publisher told us about the book. Every field
 // here reaches either the package document or a generated page. Nothing is
 // collected that does not.
@@ -338,13 +345,12 @@ type Metadata struct {
 	// the year at the foot of the title page and on the rights page.
 	PublicationPlace string
 	PublicationDate  string // ISO 8601 date, or empty
-	// FirstPublisher and FirstPublicationYear name the first edition of a
-	// book published before by someone else, as its rights page credits it.
-	FirstPublisher       string
-	FirstPublicationYear string
-	Description          string
-	Rights               string
-	Subjects             []string
+	// PriorEditions name earlier editions of the book, in order (first,
+	// second, third…), as its rights page credits them.
+	PriorEditions []PriorEdition
+	Description   string
+	Rights        string
+	Subjects      []string
 
 	CopyrightHolder string
 	CopyrightYear   string

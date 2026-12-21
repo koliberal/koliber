@@ -42,30 +42,81 @@ func TestTitlePageNamesTheWorkAndWhere(t *testing.T) {
 	}
 }
 
-// TestRightsPageNamesTheFirstEdition asserts a book another publisher
-// brought out before says so, under who publishes it now.
-func TestRightsPageNamesTheFirstEdition(t *testing.T) {
+// TestRightsPageNamesPriorEditions asserts a book brought out before lists
+// its prior editions in order, under who publishes it now.
+func TestRightsPageNamesPriorEditions(t *testing.T) {
 	d := fullyCreditedDocument()
-	d.Meta.FirstPublisher = "Botimet Shembull"
-	d.Meta.FirstPublicationYear = "2022"
+	d.Meta.PriorEditions = []PriorEdition{
+		{Publisher: "Botimet Shembull", Year: "1978"},
+		{Publisher: "Onufri", Year: "2003"},
+		{Publisher: "Toena"},
+	}
 	files, err := Assemble(d, AssembleOptions{})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
 	page := documentFor(t, files, "imprint.xhtml")
 	now := strings.Index(page, "Botuar nga Botime Kolibër, 2026.")
-	first := strings.Index(page, "Botuar për herë të parë nga Botimet Shembull, 2022.")
-	if now < 0 || first < 0 || first < now {
-		t.Errorf("the rights page should name the first edition after the present one\n%s", page)
+	first := strings.Index(page, "Botuar për herë të parë nga Botimet Shembull, 1978.")
+	second := strings.Index(page, "Botimi i dytë nga Onufri, 2003.")
+	third := strings.Index(page, "Botimi i tretë nga Toena.")
+	if now < 0 || first < 0 || second < 0 || third < 0 || !(now < first && first < second && second < third) {
+		t.Errorf("the rights page should name the prior editions in order after the present one\n%s", page)
 	}
-	d.Meta.FirstPublicationYear = ""
-	if got := firstEditionLine(d.Meta, newLocale("sq")); got != "Botuar për herë të parë nga Botimet Shembull." {
-		t.Errorf("without a year: %q", got)
+
+	// Entries without a publisher are skipped and do not advance the edition number.
+	m := Metadata{PriorEditions: []PriorEdition{
+		{Publisher: "", Year: "1970"},
+		{Publisher: "Botimet Shembull"},
+		{Publisher: "Onufri", Year: "2003"},
+	}}
+	wantSq := []string{
+		"Botuar për herë të parë nga Botimet Shembull.",
+		"Botimi i dytë nga Onufri, 2003.",
 	}
-	d.Meta.FirstPublisher = ""
-	d.Meta.FirstPublicationYear = "2022"
-	if got := firstEditionLine(d.Meta, newLocale("sq")); got != "" {
-		t.Errorf("a year with no publisher says nothing, got %q", got)
+	if got := priorEditionLines(m, newLocale("sq")); !reflect.DeepEqual(got, wantSq) {
+		t.Errorf("priorEditionLines(sq) = %q, want %q", got, wantSq)
+	}
+	wantEn := []string{
+		"First published by Botimet Shembull.",
+		"Second edition by Onufri, 2003.",
+	}
+	if got := priorEditionLines(m, newLocale("en")); !reflect.DeepEqual(got, wantEn) {
+		t.Errorf("priorEditionLines(en) = %q, want %q", got, wantEn)
+	}
+
+	// Higher ordinals in both Albanian and English.
+	sq := newLocale("sq")
+	for n, want := range map[int]string{
+		1:  "Botuar për herë të parë nga",
+		2:  "Botimi i dytë nga",
+		4:  "Botimi i katërt nga",
+		10: "Botimi i dhjetë nga",
+		11: "Botimi i 11-të nga",
+		14: "Botimi i 14-të nga",
+		24: "Botimi i 24-t nga",
+	} {
+		if got := sq.priorEditionPrefix(n); got != want {
+			t.Errorf("sq.priorEditionPrefix(%d) = %q, want %q", n, got, want)
+		}
+	}
+	en := newLocale("en")
+	for n, want := range map[int]string{
+		1:  "First published by",
+		2:  "Second edition by",
+		3:  "Third edition by",
+		10: "Tenth edition by",
+		11: "11th edition by",
+		12: "12th edition by",
+		13: "13th edition by",
+		21: "21st edition by",
+		22: "22nd edition by",
+		23: "23rd edition by",
+		24: "24th edition by",
+	} {
+		if got := en.priorEditionPrefix(n); got != want {
+			t.Errorf("en.priorEditionPrefix(%d) = %q, want %q", n, got, want)
+		}
 	}
 }
 

@@ -177,8 +177,8 @@ func buildImprint(m Metadata, L *localeStrings) *Section {
 	if line := publicationLine(m, L); line != "" {
 		add(para(line))
 	}
-	if line := firstEditionLine(m, L); line != "" {
-		add(para(line))
+	for _, line := range priorEditionLines(m, L) {
+		add(&Paragraph{Class: "prior-edition", Content: text(line)})
 	}
 
 	// The rights, as a group of their own.
@@ -224,18 +224,24 @@ func publicationLine(m Metadata, L *localeStrings) string {
 	return ""
 }
 
-// firstEditionLine is "First published by X, 2022", for a book another
-// publisher brought out before.
-func firstEditionLine(m Metadata, L *localeStrings) string {
-	publisher := strings.TrimSpace(m.FirstPublisher)
-	year := strings.TrimSpace(m.FirstPublicationYear)
-	switch {
-	case publisher != "" && year != "":
-		return L.FirstPublishedBy + " " + publisher + ", " + year + "."
-	case publisher != "":
-		return L.FirstPublishedBy + " " + publisher + "."
+// priorEditionLines lists earlier editions in order: "First published by X,
+// 2022.", "Second edition by Y, 2024.", and so on. Entries without a publisher
+// are skipped.
+func priorEditionLines(m Metadata, L *localeStrings) []string {
+	var out []string
+	for _, ed := range m.PriorEditions {
+		publisher := strings.TrimSpace(ed.Publisher)
+		if publisher == "" {
+			continue
+		}
+		prefix := L.priorEditionPrefix(len(out) + 1)
+		if year := strings.TrimSpace(ed.Year); year != "" {
+			out = append(out, prefix+" "+publisher+", "+year+".")
+		} else {
+			out = append(out, prefix+" "+publisher+".")
+		}
 	}
-	return ""
+	return out
 }
 
 // buildDedication renders the dedication the publisher typed into the form.

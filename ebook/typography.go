@@ -101,7 +101,14 @@ func typesetMetadata(m *Metadata) {
 	m.Rights = typesetPlain(m.Rights)
 	m.Dedication = typesetPlain(m.Dedication)
 	m.Publisher = typesetPlain(m.Publisher)
-	m.FirstPublisher = typesetPlain(m.FirstPublisher)
+	if len(m.PriorEditions) > 0 {
+		editions := make([]PriorEdition, len(m.PriorEditions))
+		for i, ed := range m.PriorEditions {
+			ed.Publisher = typesetPlain(ed.Publisher)
+			editions[i] = ed
+		}
+		m.PriorEditions = editions
+	}
 	m.CopyrightHolder = typesetPlain(m.CopyrightHolder)
 }
 

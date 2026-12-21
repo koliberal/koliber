@@ -243,9 +243,9 @@ type bookFlags struct {
 	identifier                                                      *string
 	title, subtitle, workForm, publisher, place                     *string
 	isbn, date, description, rights, copyrightHolder, copyrightYear *string
-	dedication, firstPublisher, firstYear                           *string
+	dedication                                                      *string
 
-	languages, authors, translators, editors, illustrators, coverArtists, subjects nameList
+	languages, authors, translators, editors, illustrators, coverArtists, subjects, priorEditions nameList
 }
 
 func addBookFlags(fs *flag.FlagSet) *bookFlags {
@@ -263,8 +263,6 @@ func addBookFlags(fs *flag.FlagSet) *bookFlags {
 		copyrightHolder: fs.String("copyright-holder", "", "who holds the copyright"),
 		copyrightYear:   fs.String("copyright-year", "", "year of the copyright"),
 		dedication:      fs.String("dedication", "", "dedication"),
-		firstPublisher:  fs.String("first-publisher", "", "publisher of an earlier edition"),
-		firstYear:       fs.String("first-year", "", "year of the earlier edition"),
 	}
 	fs.Var(&f.languages, "language", "BCP-47 language tag, repeatable, the book's own first; default sq")
 	fs.Var(&f.authors, "author", "author, repeatable")
@@ -273,6 +271,7 @@ func addBookFlags(fs *flag.FlagSet) *bookFlags {
 	fs.Var(&f.illustrators, "illustrator", "illustrator, repeatable")
 	fs.Var(&f.coverArtists, "cover-artist", "cover artist, repeatable")
 	fs.Var(&f.subjects, "subject", "subject, repeatable")
+	fs.Var(&f.priorEditions, "prior-edition", "earlier edition as 'publisher' or 'publisher, year', repeatable in order")
 	return f
 }
 
@@ -292,23 +291,22 @@ func (f *bookFlags) metadata(source string) (ebook.Metadata, error) {
 		identifier = id.String()
 	}
 	meta := ebook.Metadata{
-		Identifier:           identifier,
-		ISBN:                 *f.isbn,
-		Title:                title,
-		Subtitle:             *f.subtitle,
-		WorkForm:             *f.workForm,
-		Languages:            f.languages.orDefault("sq"),
-		Publisher:            *f.publisher,
-		PublicationPlace:     *f.place,
-		PublicationDate:      *f.date,
-		Description:          *f.description,
-		Rights:               *f.rights,
-		Subjects:             f.subjects,
-		CopyrightHolder:      *f.copyrightHolder,
-		CopyrightYear:        *f.copyrightYear,
-		Dedication:           *f.dedication,
-		FirstPublisher:       *f.firstPublisher,
-		FirstPublicationYear: *f.firstYear,
+		Identifier:       identifier,
+		ISBN:             *f.isbn,
+		Title:            title,
+		Subtitle:         *f.subtitle,
+		WorkForm:         *f.workForm,
+		Languages:        f.languages.orDefault("sq"),
+		Publisher:        *f.publisher,
+		PublicationPlace: *f.place,
+		PublicationDate:  *f.date,
+		Description:      *f.description,
+		Rights:           *f.rights,
+		Subjects:         f.subjects,
+		CopyrightHolder:  *f.copyrightHolder,
+		CopyrightYear:    *f.copyrightYear,
+		Dedication:       *f.dedication,
+		PriorEditions:    parsePriorEditions(f.priorEditions),
 	}
 	addAll := func(names []string, role string) {
 		for _, n := range names {
@@ -321,6 +319,41 @@ func (f *bookFlags) metadata(source string) (ebook.Metadata, error) {
 	addAll(f.illustrators, ebook.RoleIllustrator)
 	addAll(f.coverArtists, ebook.RoleCoverArtist)
 	return meta, nil
+}
+
+// parsePriorEditions reads "Publisher" or "Publisher, YYYY" flag values.
+func parsePriorEditions(raw []string) []ebook.PriorEdition {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make([]ebook.PriorEdition, 0, len(raw))
+	for _, s := range raw {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			continue
+		}
+		ed := ebook.PriorEdition{Publisher: s}
+		if i := strings.LastIndex(s, ","); i >= 0 {
+			year := strings.TrimSpace(s[i+1:])
+			if len(year) == 4 && year[0] >= '1' && year[0] <= '9' && isDigits(year) {
+				ed.Publisher = strings.TrimSpace(s[:i])
+				ed.Year = year
+			}
+		}
+		if ed.Publisher != "" {
+			out = append(out, ed)
+		}
+	}
+	return out
+}
+
+func isDigits(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func cmdBuild(args []string) error {

@@ -1,6 +1,9 @@
 package ebook
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Generated pages carry text, and the text has to be in the book's language.
 // Albanian is first class because Kolibër's catalogue is Albanian; English is
@@ -187,6 +190,71 @@ func (l *localeStrings) sectionTitle(kindID string) string {
 		return t
 	}
 	return ""
+}
+
+// priorEditionPrefix returns the opening phrase for the nth prior edition
+// (1-based): "Botuar për herë të parë nga" / "First published by" for the
+// first, then "Botimi i dytë nga" / "Second edition by", and so on.
+func (l *localeStrings) priorEditionPrefix(n int) string {
+	if n <= 1 {
+		return l.FirstPublishedBy
+	}
+	if l.code == "sq" {
+		if n <= len(sqEditionOrdinals) {
+			return "Botimi " + sqEditionOrdinals[n-1] + " nga"
+		}
+		suffix := "të"
+		if n%10 == 4 && n%100 != 14 {
+			suffix = "t"
+		}
+		return fmt.Sprintf("Botimi i %d-%s nga", n, suffix)
+	}
+	if n <= len(enEditionOrdinals) {
+		return enEditionOrdinals[n-1] + " edition by"
+	}
+	return fmt.Sprintf("%d%s edition by", n, enOrdinalSuffix(n))
+}
+
+var sqEditionOrdinals = [...]string{
+	"i parë",
+	"i dytë",
+	"i tretë",
+	"i katërt",
+	"i pestë",
+	"i gjashtë",
+	"i shtatë",
+	"i tetë",
+	"i nëntë",
+	"i dhjetë",
+}
+
+var enEditionOrdinals = [...]string{
+	"First",
+	"Second",
+	"Third",
+	"Fourth",
+	"Fifth",
+	"Sixth",
+	"Seventh",
+	"Eighth",
+	"Ninth",
+	"Tenth",
+}
+
+func enOrdinalSuffix(n int) string {
+	if n%100 >= 11 && n%100 <= 13 {
+		return "th"
+	}
+	switch n % 10 {
+	case 1:
+		return "st"
+	case 2:
+		return "nd"
+	case 3:
+		return "rd"
+	default:
+		return "th"
+	}
 }
 
 // languageBase reduces a BCP-47 tag to its primary subtag.

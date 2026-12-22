@@ -846,11 +846,19 @@ func (a *analysis) measurePages() {
 		wrapRights[i] = map[float64]int{}
 	}
 	wrapPitches := map[float64]int{}
+	wrapPitchPages, totalBodyPages := 0, 0
 	for _, p := range a.doc.Pages {
 		par := p.Number % 2
 		lines := a.contentLines(p)
-		for i := 1; i < len(lines); i++ {
-			prev, l := lines[i-1], lines[i]
+		pageBody, pageWrap := false, false
+		for i, l := range lines {
+			if a.isBodyLine(l) {
+				pageBody = true
+			}
+			if i == 0 {
+				continue
+			}
+			prev := lines[i-1]
 			if !a.isBodyLine(prev) || !a.isBodyLine(l) {
 				continue
 			}
@@ -866,8 +874,15 @@ func (a *analysis) measurePages() {
 				wrapRights[par][math.Round(prev.inkEnd()*2)/2]++
 				if d >= a.bodySize*0.9 {
 					wrapPitches[math.Round(d*2)/2]++
+					pageWrap = true
 				}
 			}
+		}
+		if pageBody {
+			totalBodyPages++
+		}
+		if pageWrap {
+			wrapPitchPages++
 		}
 	}
 	for par := 0; par < 2; par++ {
@@ -887,8 +902,10 @@ func (a *analysis) measurePages() {
 	}
 	// When paragraphs carry extra space between them and most are one line
 	// long, findBodyStyle's pitch is the paragraph gap rather than the
-	// leading; wrapped pairs recover the true leading.
-	if p := modeOf(wrapPitches); p > 0 && p < a.pitch && wrapPitches[p] >= 2 {
+	// leading; wrapped pairs recover the true leading. Only override when
+	// wrapped prose spans at least half the body pages, so a tightly-leaded
+	// prose preface does not override the leading of a verse collection.
+	if p := modeOf(wrapPitches); p > 0 && p < a.pitch && wrapPitches[p] >= 2 && wrapPitchPages*2 >= totalBodyPages {
 		a.pitch = p
 	}
 
@@ -1127,16 +1144,36 @@ func (a *analysis) headingCandidate(p *pdfPage, l *pdfLine) bool {
 	if k.size >= a.bodySize*1.12 {
 		return true
 	}
-	if k.size >= a.bodySize*0.95 && k.bold && allBold(l) {
+	t := strings.TrimRight(strings.TrimSpace(l.Text()), "”’\"»)")
+	caps := allCapsText(t)
+	minRatio := 0.95
+	if caps {
+		minRatio = 0.9
+	}
+	if k.size >= a.bodySize*minRatio && k.bold && allBold(l) {
 		_, right := a.measure(p)
-		if l.X1 >= right-a.bodySize*0.6 {
+		if !caps && l.X1 >= right-a.bodySize*0.6 {
 			return false
 		}
 		// A bold sentence is emphasis, not a heading.
-		t := strings.TrimRight(strings.TrimSpace(l.Text()), "”’\"»)")
 		return !strings.HasSuffix(t, ".") && !strings.HasSuffix(t, ",") && !strings.HasSuffix(t, ";") && !strings.HasSuffix(t, ":")
 	}
 	return false
+}
+
+// allCapsText reports whether s holds at least two letters and no lowercase
+// letter.
+func allCapsText(s string) bool {
+	letters := 0
+	for _, r := range s {
+		if unicode.IsLetter(r) {
+			if unicode.IsLower(r) {
+				return false
+			}
+			letters++
+		}
+	}
+	return letters >= 2
 }
 
 func allBold(l *pdfLine) bool {
@@ -1263,6 +1300,11 @@ func (a *analysis) findHeadingStyles() {
 				a.headingLevel[k] = 1
 			}
 		case i == chapter:
+			a.headingLevel[k] = 1
+		case chapter >= 0 && sameFamily(k.family, keys[chapter].family) && k.bold == keys[chapter].bold &&
+			k.size >= keys[chapter].size*0.9 && stats[k].opens*2 >= stats[k].count:
+			// A long chapter or poem title set a point smaller in the same
+			// style so it fits on one line still opens a chapter of its own.
 			a.headingLevel[k] = 1
 		default:
 			lvl := 2 + (i - chapter - 1)
@@ -1778,17 +1820,25 @@ func (a *analysis) hasPicture(p *pdfPage) bool {
 	return false
 }
 
-var trailingPageRe = regexp.MustCompile(`(?:\.{2,}|…+|\s)\s*([0-9]{1,4}|[ivxlcdm]{1,6})\s*$`)
+var (
+	trailingPageRe = regexp.MustCompile(`(?:\.{2,}|…+|\s)\s*([0-9]{1,4}|[ivxlcdm]{1,6})\s*$`)
+	leadingPageRe  = regexp.MustCompile(`^\s*([0-9]{1,4}|[ivxlcdm]{1,6})\s+\S`)
+)
 
 // isContentsPage reports whether a page is a table of contents: rows that
-// end in page numbers, the numbers set flush right in one column and never
-// going backwards. An entry may run over two lines, and only its last line
-// carries the number.
+// end in page numbers (set flush right in one column) or begin with page
+// numbers (set in a column on the left), the numbers never going backwards.
+// An entry may run over two lines, and only one of its lines carries the
+// number.
 func (a *analysis) isContentsPage(lines []*pdfLine) bool {
 	rows := groupRows(lines, a.bodySize)
 	if len(rows) < 3 {
 		return false
 	}
+	return a.isTrailingContents(rows) || a.isLeadingContents(rows)
+}
+
+func (a *analysis) isTrailingContents(rows [][]*pdfLine) bool {
 	// The page number's left and right edges: numbers are set flush right,
 	// or flush left at a tab stop.
 	var starts, ends []float64
@@ -1823,6 +1873,58 @@ func (a *analysis) isContentsPage(lines []*pdfLine) bool {
 	// A contents page set without a column of numbers, each number right
 	// after its title: then nearly every row must end in one.
 	return len(ends)*10 >= len(rows)*7
+}
+
+// isLeadingContents recognises a table of contents with page numbers in a
+// column on the left ("5   Parathënie", "13   Kulari..."). A plain numbered
+// list ("1 ...", "2 ...", "3 ...") is rejected: its numbers start at 1 and
+// step by one without gaps, whereas page numbers either begin past 1 or skip
+// across multi-page pieces.
+func (a *analysis) isLeadingContents(rows [][]*pdfLine) bool {
+	var starts, ends []float64
+	first, last, backwards, nums := -1, -1, 0, 0
+	sequential := true
+	for _, r := range rows {
+		t := strings.TrimSpace(rowText(r))
+		m := leadingPageRe.FindStringSubmatch(t)
+		if m == nil {
+			continue
+		}
+		boxes := wordBoxes(r[0])
+		if len(boxes) == 0 {
+			continue
+		}
+		num := boxes[0]
+		starts = append(starts, num.a)
+		ends = append(ends, num.b)
+		var n int
+		if _, err := fmt.Sscanf(m[1], "%d", &n); err == nil {
+			nums++
+			if first < 0 {
+				first = n
+				if n != 1 {
+					sequential = false
+				}
+			} else {
+				if n < last {
+					backwards++
+				}
+				if n != last+1 {
+					sequential = false
+				}
+			}
+			last = n
+		} else {
+			sequential = false
+		}
+	}
+	if len(ends) < 3 || len(ends)*20 < len(rows)*7 || backwards*5 > len(ends) {
+		return false
+	}
+	if nums > 0 && sequential {
+		return false
+	}
+	return alignedShare(starts)*5 >= len(starts)*4 || alignedShare(ends)*5 >= len(ends)*4
 }
 
 // alignedShare counts the largest group of positions within a few points of

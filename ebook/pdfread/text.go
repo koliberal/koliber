@@ -824,11 +824,11 @@ func isItalicFace(font string) bool {
 		return true
 	}
 	// MuPDF keeps 31 bytes of a name, subset tag included, so a long name
-	// arrives cut short: "PalatinoLinotype-BoldIta".
-	for _, cut := range []string{"itali", "ital", "ita"} {
-		if strings.HasSuffix(f, cut) {
-			return true
-		}
+	// arrives cut short: "PalatinoLinotype-BoldIta". Require a style
+	// separator or a capital I so a roman family ending in "-ita"
+	// ("Aparajita") is not taken for italic.
+	if strings.HasSuffix(style, "Ita") || (strings.ContainsAny(font, "-,") && strings.HasSuffix(f, "ita")) {
+		return true
 	}
 	return false
 }

@@ -149,6 +149,10 @@ func TestFaceNames(t *testing.T) {
 		{"Garamond-Bold", true, false},
 		{"BookAntiqua", false, false},
 		{"MinionPro-SemiboldIt", true, true},
+		{"Aparajita", false, false},
+		{"Aparajita-Italic", false, true},
+		{"Aparajita-Bold", true, false},
+		{"PalatinoLinotypeBoldIta", true, true},
 	}
 	for _, c := range cases {
 		if isBoldFace(c.name) != c.bold || isItalicFace(c.name) != c.italic {

@@ -1336,3 +1336,89 @@ func TestStackedChapterHeadingsDemoteSmallerSubheading(t *testing.T) {
 		t.Fatalf("BOTIME ÇABEJ level=%d, VERBA MUNDI level=%d; want 1 and 2", cabeLvl, verbaLvl)
 	}
 }
+
+func TestLeadingNumberContentsPageExcluded(t *testing.T) {
+	ch1 := newPage(1).at(72).heading(18, "Garamond-Bold", "Parathënie", true).prose(12)
+	ch2 := newPage(2).at(72).heading(18, "Garamond-Bold", "Kulari", true).prose(12)
+	ch3 := newPage(3).at(72).heading(18, "Garamond-Bold", "Fillimi", true).prose(12)
+	toc := newPage(4).at(72)
+	toc.line(textLine(left+30, toc.y, 12, "Garamond-Bold", "TITULLOR"))
+	toc.y += pitch * 2
+	for _, e := range []struct{ num, title string }{
+		{"5", "Parathënie"},
+		{"13", "Kulari me aromë parfumi"},
+		{"14", "Fillimi i fundit"},
+		{"16", "Sirena"},
+		{"19", "Liria"},
+	} {
+		n := textLine(left, toc.y, 10, "Garamond", e.num)
+		tt := textLine(left+30, toc.y, 10, "Garamond", e.title)
+		toc.lines = append(toc.lines, n, tt)
+		toc.y += pitch
+	}
+	b := analyse(book(ch1, ch2, ch3, toc), Hints{}, Options{})
+	excluded := false
+	for _, e := range b.Report.Excluded {
+		if e.Page == 4 && e.Reason == ExcludedContents {
+			excluded = true
+		}
+	}
+	if !excluded {
+		t.Fatalf("leading-number contents page not excluded: %+v", b.Report.Excluded)
+	}
+}
+
+func TestTighterPrefaceDoesNotBreakVersePitchAndScaledAllCapsTitles(t *testing.T) {
+	// Preface prose at 13pt leading; poems at 15pt leading, set in at the
+	// preface's paragraph indent, with one long ALL-CAPS poem title scaled
+	// down 1pt (12pt bold) to fit on one line.
+	p1 := newPage(1).at(72)
+	p1.lines = append(p1.lines, textLine(left+9, p1.y, 13, "Aparajita-Bold", "PARATHËNIE"))
+	p1.y += 28
+	for i, s := range []string{
+		"Vëllimi me poezi të zgjedhura plotëson profilin poetik të një poeteje të zëshme",
+		"të dhjetëvjeçarëve të fundit në poezinë moderne shqipe me një ligjërim të qartë",
+		"që përmban një rrëfim lirik pa u kujdesur për rimat e masat formale të vargut",
+		"duke ravijëzuar tiparet e një poezie avangardiste dhe plotësisht autentike.",
+		"Secila poezi është një rrëfenjë e shkurtër ku gjithçka merr frymë nga përjetimi",
+		"intensiv i një përvoje pothuajse sfilitëse, e zhveshur nga shtresat kulturore",
+		"dhe nga elementet e qytetërimeve, sepse ajo kthehet te ndjenjat parake njerëzore",
+		"që e sjellin më afër zanafillës së ndjenjave më të thella të qenies.",
+	} {
+		x := left
+		if i == 0 || i == 4 {
+			x = left + 9
+		}
+		l := textLine(x, p1.y, 13, "Aparajita", s)
+		if i != 3 && i != 7 {
+			stretch(l, right)
+		}
+		p1.lines = append(p1.lines, l)
+		p1.y += 13
+	}
+	poemPage := func(num int, title string, titleSize float64, lines ...string) *page {
+		p := newPage(num).at(90)
+		p.lines = append(p.lines, textLine(left+9, p.y, titleSize, "Aparajita-Bold", title))
+		p.y += 30
+		for _, s := range lines {
+			p.lines = append(p.lines, textLine(left+9, p.y, 13, "Aparajita", s))
+			p.y += 15
+		}
+		return p
+	}
+	p2 := poemPage(2, "KULARI ME AROMË PARFUMI", 13, "Prapa qafës tënde të fortë", "Si qafa e demit", "Kam lidhur duart e mia", "Rri tunduar në kularin")
+	p3 := poemPage(3, "FILLIMI I FUNDIT", 13, "Ky do të jetë fillimi", "Vëllai im", "E nëse do të durojmë", "Një jetë tjetër na pret")
+	p4 := poemPage(4, "ËNDRRA PËR GJËRAT QË KAM BRAKTISUR", 12, "Asnjëherë nuk më janë ndarë", "Eci rrugës dhe mbeten", "të mëdhenj të vjetër", "Janë pendë të bardha")
+	p5 := poemPage(5, "SIRENA", 13, "Unë kam lindur sirenë", "Shumë kohë më parë", "E dashuruar me Princin", "Që ditën kur hapa sytë")
+
+	b := analyse(book(p1, p2, p3, p4, p5), Hints{}, Options{})
+	poems := 0
+	for _, bl := range b.Blocks {
+		if bl.Kind == KindHeading && bl.Level == 1 && bl.Poem {
+			poems++
+		}
+	}
+	if poems != 4 {
+		t.Fatalf("got %d poems (want 4): %s", poems, kinds(b))
+	}
+}

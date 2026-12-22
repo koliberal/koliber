@@ -404,3 +404,39 @@ func TestNumberedListWithHangingContinuationAndSkippedNumber(t *testing.T) {
 		t.Errorf("hanging continuation not joined to item 3: %q", items[2])
 	}
 }
+
+func TestVersePageWithIndentedRunoverLinesStaysVerse(t *testing.T) {
+	p0 := newPage(1).at(60).prose(20)
+	p1 := newPage(2).poem("POEMË", []string{
+		"A e ndien Shpirti im, këtu poshtë këndohet,",
+		"Këtu poshtë njerëzit duan të këndojnë,",
+		"Me qirinj të ndezur apo duar të ngritura lart.",
+	})
+	p2 := newPage(3).at(72)
+	long := func(s string, edge float64) {
+		l := textLine(left, p2.y, 10, "Garamond", s)
+		stretch(l, edge)
+		p2.lines = append(p2.lines, l)
+		p2.y += pitch
+	}
+	runover := func(s string) {
+		p2.lines = append(p2.lines, textLine(left+115, p2.y, 10, "Garamond", s))
+		p2.y += pitch
+	}
+	p2.verseLines(left, "Ndërsa ne na duhet të këndojmë", "Edhe kur shemben kullat e lavdisë")
+	long("E poshtë tyre mbeten njerëzit me ëndrrën e", right-20)
+	runover("qiellit në shpirt,")
+	long("Na duhet të këndojmë edhe pse Krishtin e", right-25)
+	runover("gozhdojnë përditë")
+	long("Dhe Muhametin e rrënojnë në gërmadha", right-30)
+	runover("hakmarrjesh.")
+	long("Kush tha se droga të vdes, ajo të bën të këndosh", right-6)
+	long("Ata ëndërrojnë më bukur se ne; s’merren me shpresa", right-2)
+
+	b := analyse(book(p0, p1, p2), Hints{}, Options{})
+	for _, bl := range b.Blocks {
+		if bl.Page == 3 && bl.Kind != KindVerse {
+			t.Fatalf("page 3 with indented runover lines read as %s (%s)", bl.Kind, kinds(b))
+		}
+	}
+}

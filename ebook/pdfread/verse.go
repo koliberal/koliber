@@ -92,7 +92,7 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 		// only a line that goes on with a sentence, in lowercase, tells,
 		// or a page set in as a whole that is not dialogue.
 		if r.indent > 0 && math.Abs(b.X0-(left+r.indent)) < 1.2 &&
-			(math.Abs(a.X0-b.X0) >= 1.2 || !(startsLowercase(b.Text()) || setIn && !opensSpeech(b.Text()))) {
+			(a.X0 < b.X0-1.2 || !(startsLowercase(b.Text()) || setIn && !opensSpeech(b.Text()))) {
 			continue
 		}
 		// In a justified prose book with flush-left paragraphs, speech lines
@@ -102,7 +102,7 @@ func (r *reader) isVersePage(p *pdfPage, lines []*pdfLine, tables map[*pdfLine]*
 		}
 		pairs++
 		ends[math.Round(a.inkEnd())]++
-		if r.wrapEnds(a, right, b) {
+		if r.wrapEnds(a, right, b) || b.X0 > a.X0+r.bodySize*3 {
 			early++
 		}
 	}

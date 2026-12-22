@@ -99,7 +99,7 @@ func CheckSource(ctx context.Context, path string, meta Metadata, mutoolPath str
 		if NormalizeLayout(reading.Layout) == LayoutFixed {
 			return checkPDFFixedLayout(ctx, path, mutoolPath)
 		}
-		book, err := readPDF(ctx, path, meta, mutoolPath, reading)
+		book, err := readPDF(ctx, path, meta, mutoolPath, reading, true)
 		if err != nil {
 			return unreadablePDF(), nil
 		}

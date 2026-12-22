@@ -126,7 +126,7 @@ func BuildExcerpt(ctx context.Context, req ExcerptRequest) error {
 	// from the details, so the file's own are always left out of the text.
 	switch ExcerptFormat(req.SourcePath) {
 	case FormatPDF:
-		book, err := readPDF(ctx, req.SourcePath, req.Meta, req.MutoolPath, ReadOptions{})
+		book, err := readPDF(ctx, req.SourcePath, req.Meta, req.MutoolPath, ReadOptions{}, true)
 		if err != nil {
 			return &ExcerptError{Code: CodeExcerptUnreadable, Err: err}
 		}

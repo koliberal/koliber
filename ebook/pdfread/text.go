@@ -46,6 +46,11 @@ type Options struct {
 	// page as lines set the way the page sets them, where they stand,
 	// instead of leaving them out.
 	KeepPrintPages bool
+	// SkipImages locates pictures without extracting their pixel bytes.
+	// Used when inspecting a manuscript or finding text pages without
+	// assembling an EPUB, so large illustrated PDFs never decode hundreds
+	// of megabytes of images into memory.
+	SkipImages bool
 }
 
 // Mutool returns the binary the reader will run.
@@ -135,6 +140,13 @@ type pdfImage struct {
 	X0, Y0, X1, Y1 float64
 	MediaType      string
 	Data           []byte
+	// present marks an image located by structured text when SkipImages
+	// avoided extracting its pixel bytes.
+	present bool
+}
+
+func (img *pdfImage) hasContent() bool {
+	return img.present || len(img.Data) > 0
 }
 
 func (l *pdfLine) Text() string {
@@ -216,7 +228,13 @@ func readPDFText(ctx context.Context, path string, opts Options) (*pdfDocument, 
 	}
 	sort.Ints(withImages)
 	if len(withImages) > 0 {
-		if err := loadPDFImages(ctx, bin, path, doc, withImages); err != nil {
+		if opts.SkipImages {
+			for _, imgs := range doc.sourceImages {
+				for _, img := range imgs {
+					img.present = true
+				}
+			}
+		} else if err := loadPDFImages(ctx, bin, path, doc, withImages); err != nil {
 			return nil, err
 		}
 	}
@@ -1370,7 +1388,22 @@ func joinLine(prev, l *pdfLine) {
 // output carries the same images, in the same order, as data URLs, so the
 // two are matched page by page in order. Both come from the same device run
 // over the same page, which is what makes the order reliable.
+const pdfImageBatchSize = 16
+
 func loadPDFImages(ctx context.Context, bin, path string, doc *pdfDocument, pages []int) error {
+	for start := 0; start < len(pages); start += pdfImageBatchSize {
+		end := start + pdfImageBatchSize
+		if end > len(pages) {
+			end = len(pages)
+		}
+		if err := loadPDFImagesBatch(ctx, bin, path, doc, pages[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func loadPDFImagesBatch(ctx context.Context, bin, path string, doc *pdfDocument, pages []int) error {
 	list := make([]string, len(pages))
 	for i, n := range pages {
 		list[i] = strconv.Itoa(n)
@@ -1378,17 +1411,25 @@ func loadPDFImages(ctx context.Context, bin, path string, doc *pdfDocument, page
 	cmd := exec.CommandContext(ctx, bin, "draw", "-q", "-F", "html", "-O", "preserve-images", "-o", "-", path, strings.Join(list, ","))
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		return fmt.Errorf("pdf: mutool stdout pipe: %w", err)
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("pdf: mutool could not start: %w", err)
+	}
+	root, parseErr := html.Parse(bufio.NewReaderSize(stdout, 1<<20))
+	_, _ = io.Copy(io.Discard, stdout)
+	waitErr := cmd.Wait()
+	if waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
-			msg = err.Error()
+			msg = waitErr.Error()
 		}
 		return fmt.Errorf("pdf: mutool could not extract images: %s", firstN(msg, 400))
 	}
-	root, err := html.Parse(strings.NewReader(string(out)))
-	if err != nil {
-		return fmt.Errorf("pdf: image output could not be read: %w", err)
+	if parseErr != nil {
+		return fmt.Errorf("pdf: image output could not be read: %w", parseErr)
 	}
 	// Each page is a div whose id is "page" plus its number.
 	byPage := map[int][]string{}
@@ -1412,7 +1453,8 @@ func loadPDFImages(ctx context.Context, bin, path string, doc *pdfDocument, page
 	}
 	walk(root, 0)
 
-	for pageNum, imgs := range doc.sourceImages {
+	for _, pageNum := range pages {
+		imgs := doc.sourceImages[pageNum]
 		srcs := byPage[pageNum]
 		for i, img := range imgs {
 			if i >= len(srcs) {

@@ -411,7 +411,7 @@ func (r *reader) items(p *pdfPage, lines []*pdfLine) []item {
 		out = append(out, item{line: l, top: l.Top})
 	}
 	for _, img := range p.Images {
-		if len(img.Data) == 0 {
+		if !img.hasContent() {
 			continue
 		}
 		w, h := img.X1-img.X0, img.Y1-img.Y0

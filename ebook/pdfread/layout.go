@@ -739,7 +739,7 @@ func (a *analysis) findFurniture() {
 func (a *analysis) findPictureLabels() {
 	for _, p := range a.doc.Pages {
 		for _, img := range p.Images {
-			if len(img.Data) == 0 || (img.X1-img.X0 < 36 && img.Y1-img.Y0 < 36) {
+			if !img.hasContent() || (img.X1-img.X0 < 36 && img.Y1-img.Y0 < 36) {
 				continue
 			}
 			var on []*pdfLine

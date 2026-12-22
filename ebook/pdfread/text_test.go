@@ -563,3 +563,43 @@ func TestLandscapePageWithCrossingTextIsNotSplit(t *testing.T) {
 		t.Fatalf("landscape pages with crossing text were split: %d pages width=%.0f", len(doc.Pages), doc.Pages[0].Width)
 	}
 }
+
+func TestSkipImagesPreservesFiguresAndDecorativeCounts(t *testing.T) {
+	makeDoc := func(withBytes bool) *pdfDocument {
+		p1 := newPage(1).prose(8)
+		p2 := newPage(2).prose(6)
+		p3 := newPage(3).prose(8)
+		doc := book(p1, p2, p3)
+		big := &pdfImage{X0: 80, Y0: 260, X1: 280, Y1: 360}
+		small := &pdfImage{X0: 180, Y0: 380, X1: 200, Y1: 400}
+		if withBytes {
+			big.MediaType, big.Data = "image/jpeg", []byte{1, 2, 3}
+			small.MediaType, small.Data = "image/png", []byte{4, 5, 6}
+		} else {
+			big.present = true
+			small.present = true
+		}
+		doc.Pages[1].Images = []*pdfImage{big, small}
+		return doc
+	}
+
+	loaded := analyse(makeDoc(true), Hints{}, Options{})
+	skipped := analyse(makeDoc(false), Hints{}, Options{SkipImages: true})
+
+	countFigures := func(b *Book) int {
+		n := 0
+		for _, blk := range b.Blocks {
+			if blk.Kind == KindFigure {
+				n++
+			}
+		}
+		return n
+	}
+	if got, want := countFigures(skipped), countFigures(loaded); got != want || got != 1 {
+		t.Fatalf("figures with SkipImages = %d, want %d (loaded=%d)", got, 1, want)
+	}
+	if skipped.Report.DecorativeImages != loaded.Report.DecorativeImages || skipped.Report.DecorativeImages != 1 {
+		t.Fatalf("decorative images with SkipImages = %d, want 1 (loaded=%d)",
+			skipped.Report.DecorativeImages, loaded.Report.DecorativeImages)
+	}
+}

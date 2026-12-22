@@ -25,7 +25,7 @@ import (
 // recognise the print edition's title page. The book's languages let the
 // reader recognise text set in two languages on facing pages: the book's own
 // language faces one of the others the publisher named.
-func readPDF(ctx context.Context, path string, meta Metadata, mutool string, reading ReadOptions) (*pdfread.Book, error) {
+func readPDF(ctx context.Context, path string, meta Metadata, mutool string, reading ReadOptions, skipImages bool) (*pdfread.Book, error) {
 	hints := pdfread.Hints{
 		Title:     meta.Title,
 		Subtitle:  meta.Subtitle,
@@ -37,7 +37,11 @@ func readPDF(ctx context.Context, path string, meta Metadata, mutool string, rea
 			hints.Languages = append(hints.Languages, lang)
 		}
 	}
-	return pdfread.Read(ctx, path, hints, pdfread.Options{MutoolPath: mutool, KeepPrintPages: reading.KeepPrintPages})
+	return pdfread.Read(ctx, path, hints, pdfread.Options{
+		MutoolPath:     mutool,
+		KeepPrintPages: reading.KeepPrintPages,
+		SkipImages:     skipImages,
+	})
 }
 
 // convertPDFBook turns what was read off the pages into a document ready to

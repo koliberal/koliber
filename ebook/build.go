@@ -169,7 +169,7 @@ func Build(ctx context.Context, req BuildRequest) (*BuildResult, error) {
 	case FormatDOCX:
 		ms, err = CheckManuscript(req.SourcePath)
 	case FormatPDF:
-		pdfBook, err = readPDF(ctx, req.SourcePath, req.Meta, req.MutoolPath, req.Reading)
+		pdfBook, err = readPDF(ctx, req.SourcePath, req.Meta, req.MutoolPath, req.Reading, false)
 		if err != nil {
 			// mutool missing is a broken host; a file it cannot open is
 			// the publisher's, and the check says so.

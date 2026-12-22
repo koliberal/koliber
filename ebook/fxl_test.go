@@ -65,7 +65,7 @@ func writeMinimalTestPDF(t *testing.T, includeText bool) string {
 	writeObj(5, `<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>`)
 	stream1 := "0.9 0.95 1 rg 20 20 400 600 re f\n"
 	if includeText {
-		stream1 += "0 0 0 rg BT /F1 18 Tf 70 520 Td (Pershendetje Koliber) Tj ET\n"
+		stream1 += "0 0 0 rg BT /F1 18 Tf 70 520 Td (Pershendetje Koliber) Tj 0 -24 Td (Rreshti i dyte) Tj ET\n"
 	}
 	writeObj(6, fmt.Sprintf("<</Length %d>>\nstream\n%sendstream", len(stream1), stream1))
 	stream2 := "0.2 0.4 0.7 rg 0 0 800 500 re f\n"
@@ -164,7 +164,6 @@ func TestBuildPDFFixedLayoutEndToEnd(t *testing.T) {
 		`<meta property="rendition:layout">pre-paginated</meta>`,
 		`<meta property="rendition:spread">auto</meta>`,
 		`properties="cover-image"`,
-		`properties="svg"`,
 		`properties="page-spread-right"`,
 		`properties="rendition:page-spread-center"`,
 	} {
@@ -172,18 +171,34 @@ func TestBuildPDFFixedLayoutEndToEnd(t *testing.T) {
 			t.Errorf("content.opf missing %s\n%s", want, opf)
 		}
 	}
+	if strings.Contains(opf, `properties="svg"`) {
+		t.Errorf("HTML FXL pages should not declare properties=\"svg\":\n%s", opf)
+	}
 
 	p1 := readZip("EPUB/text/page-0001.xhtml")
-	if !strings.Contains(p1, `class="text-layer"`) || !strings.Contains(p1, "Pershendetje Koliber") {
-		t.Errorf("page 1 missing invisible text layer:\n%s", p1)
+	for _, want := range []string{
+		`class="page-img"`,
+		`src="../images/page-0001.jpg"`,
+		`aria-hidden="true"`,
+		`class="text-layer"`,
+		`<p><span style="`,
+		`Pershendetje Koliber`,
+		`Rreshti i dyte`,
+	} {
+		if !strings.Contains(p1, want) {
+			t.Errorf("page 1 missing %q:\n%s", want, p1)
+		}
 	}
-	if !strings.Contains(p1, `xlink:href="../images/page-0001.jpg"`) {
-		t.Errorf("page 1 missing image link:\n%s", p1)
+	if strings.Contains(p1, "<svg") {
+		t.Errorf("page 1 should use HTML overlay instead of SVG:\n%s", p1)
 	}
 
 	p2 := readZip("EPUB/text/page-0002.xhtml")
 	if strings.Contains(p2, `class="text-layer"`) {
 		t.Errorf("blank image page 2 should not have text-layer:\n%s", p2)
+	}
+	if strings.Contains(p2, `aria-hidden="true"`) {
+		t.Errorf("image-only page 2 should expose alt text instead of aria-hidden:\n%s", p2)
 	}
 
 	nav := readZip("EPUB/nav.xhtml")

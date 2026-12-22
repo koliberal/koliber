@@ -17,16 +17,18 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Fixed-layout (pre-paginated) EPUB 3 builder for PDFs.
 //
 // Each PDF page is cropped to its TrimBox (stripping press crop marks and
 // bleed when present), rasterized via MuPDF to a crisp JPEG, and wrapped in
-// an EPUB 3 pre-paginated XHTML page with an SVG canvas that pairs the page
-// image with an invisible, selectable text layer aligned to the PDF's own
-// line coordinates. Pages with no text (illustrations, scans) carry only the
-// image.
+// an EPUB 3 pre-paginated XHTML page that pairs the page image with an
+// invisible, selectable HTML text layer (<p> blocks and positioned <span>
+// lines) aligned to the PDF's own line coordinates. HTML blocks (rather than
+// SVG <text>) ensure native text selection, full-text search, and smooth
+// TTS/screen-reader support across Readium, Apple Books, Thorium, and Calibre.
 
 const (
 	// LayoutReflowable is the default: structure is read off the PDF pages into
@@ -83,22 +85,58 @@ const fxlAppleDisplayOptions = `<?xml version="1.0" encoding="UTF-8"?>
 const fxlCSS = `html, body {
 	margin: 0;
 	padding: 0;
-	width: 100%;
-	height: 100%;
 	overflow: hidden;
 	background: #ffffff;
 }
-svg {
-	display: block;
+.page {
+	position: relative;
+	overflow: hidden;
+	margin: 0;
+	padding: 0;
+}
+.page-img {
+	position: absolute;
+	top: 0;
+	left: 0;
 	width: 100%;
 	height: 100%;
+	display: block;
+	pointer-events: none;
+	-webkit-user-select: none;
+	user-select: none;
+	-webkit-user-drag: none;
 }
-.text-layer text {
-	fill: transparent;
-	stroke: none;
-	font-family: serif;
+.text-layer {
+	position: absolute;
+	top: 0;
+	left: 0;
+	width: 100%;
+	height: 100%;
+	overflow: hidden;
 	-webkit-user-select: text;
 	user-select: text;
+}
+.text-layer p {
+	margin: 0;
+	padding: 0;
+	color: transparent;
+	pointer-events: none;
+}
+.text-layer span {
+	position: absolute;
+	color: transparent;
+	font-family: sans-serif;
+	line-height: 1;
+	white-space: pre;
+	transform-origin: 0 0;
+	cursor: text;
+	pointer-events: auto;
+	-webkit-user-select: text;
+	user-select: text;
+}
+.text-layer ::selection {
+	background: rgba(0, 120, 215, 0.28);
+	color: transparent;
 }
 `
 
@@ -111,7 +149,8 @@ func (b pdfBox) valid() bool {
 }
 
 type fxlPageBox struct {
-	dx, dy float64 // offset from MediaBox top-left to TrimBox top-left in PDF points
+	dx, dy        float64 // offset from MediaBox top-left to TrimBox top-left in PDF points
+	width, height float64 // effective TrimBox/CropBox/MediaBox dimensions in PDF points
 }
 
 type fxlTextLine struct {
@@ -126,8 +165,12 @@ type fxlPageText struct {
 	number int
 	width  float64
 	height float64
-	lines  []fxlTextLine
+	blocks [][]fxlTextLine
 	words  int
+}
+
+func (p fxlPageText) hasText() bool {
+	return len(p.blocks) > 0
 }
 
 type fxlOutlineItem struct {
@@ -145,7 +188,7 @@ type fxlRenderedPage struct {
 	docHref  string
 	docID    string
 	imgID    string
-	lines    []fxlTextLine
+	blocks   [][]fxlTextLine
 	pdfW     float64
 	pdfH     float64
 }
@@ -178,7 +221,7 @@ func checkPDFFixedLayout(ctx context.Context, path, mutoolPath string) (*Manuscr
 	textPages := 0
 	for _, p := range pages {
 		totalWords += p.words
-		if len(p.lines) > 0 {
+		if p.hasText() {
 			textPages++
 		}
 	}
@@ -244,7 +287,7 @@ func buildPDFFixedLayout(ctx context.Context, req BuildRequest, res *BuildResult
 	textPages := 0
 	for _, p := range pageTexts {
 		totalWords += p.words
-		if len(p.lines) > 0 {
+		if p.hasText() {
 			textPages++
 		}
 	}
@@ -412,10 +455,9 @@ func assembleFXL(meta Metadata, cover *Cover, pages []fxlRenderedPage, outline [
 			Data: []byte(xhtml),
 		})
 		items = append(items, manifestItem{
-			ID:         rp.docID,
-			Href:       rp.docHref,
-			MediaType:  "application/xhtml+xml",
-			Properties: "svg",
+			ID:        rp.docID,
+			Href:      rp.docHref,
+			MediaType: "application/xhtml+xml",
 		})
 
 		spreadProp := "page-spread-right"
@@ -459,46 +501,94 @@ func renderFXLPageXHTML(rp fxlRenderedPage, lang string, L *localeStrings) strin
 	fmt.Fprintf(&b, "\t\t"+`<meta name="viewport" content="width=%d, height=%d"/>`+"\n", rp.width, rp.height)
 	b.WriteString("\t\t" + `<link href="../css/fxl.css" rel="stylesheet" type="text/css"/>` + "\n")
 	b.WriteString("\t</head>\n")
-	b.WriteString("\t<body epub:type=\"bodymatter\">\n")
-	fmt.Fprintf(&b, "\t\t"+`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 %d %d" width="%d" height="%d" preserveAspectRatio="xMidYMid meet">`+"\n",
-		rp.width, rp.height, rp.width, rp.height)
-	fmt.Fprintf(&b, "\t\t\t"+`<image xlink:href="../%s" width="%d" height="%d"/>`+"\n",
-		escapeAttr(rp.imgHref), rp.width, rp.height)
+	fmt.Fprintf(&b, "\t"+`<body epub:type="bodymatter" style="width:%dpx;height:%dpx">`+"\n", rp.width, rp.height)
+	fmt.Fprintf(&b, "\t\t"+`<div class="page" style="width:%dpx;height:%dpx">`+"\n", rp.width, rp.height)
 
-	if len(rp.lines) > 0 && rp.pdfW > 0 && rp.pdfH > 0 {
-		sx := float64(rp.width) / rp.pdfW
-		sy := float64(rp.height) / rp.pdfH
-		b.WriteString("\t\t\t<g class=\"text-layer\">\n")
-		for _, ln := range rp.lines {
-			txt := sanitizeXMLText(ln.text)
-			if strings.TrimSpace(txt) == "" {
-				continue
-			}
-			x := ln.x0 * sx
-			y := ln.baseline * sy
-			if y <= 0 || y > float64(rp.height)+20 {
-				y = ln.y1 * sy
-			}
-			w := (ln.x1 - ln.x0) * sx
-			fontSize := ln.size * sy
-			if fontSize < 4 {
-				fontSize = math.Max((ln.y1-ln.y0)*sy, 6)
-			}
-			if w > 1 {
-				fmt.Fprintf(&b, "\t\t\t\t"+`<text x="%.1f" y="%.1f" font-size="%.1f" textLength="%.1f" lengthAdjust="spacingAndGlyphs">%s</text>`+"\n",
-					x, y, fontSize, w, escapeText(txt))
-			} else {
-				fmt.Fprintf(&b, "\t\t\t\t"+`<text x="%.1f" y="%.1f" font-size="%.1f">%s</text>`+"\n",
-					x, y, fontSize, escapeText(txt))
-			}
-		}
-		b.WriteString("\t\t\t</g>\n")
+	hasText := len(rp.blocks) > 0 && rp.pdfW > 0 && rp.pdfH > 0
+	if hasText {
+		fmt.Fprintf(&b, "\t\t\t"+`<img class="page-img" src="../%s" width="%d" height="%d" alt="" aria-hidden="true"/>`+"\n",
+			escapeAttr(rp.imgHref), rp.width, rp.height)
+	} else {
+		fmt.Fprintf(&b, "\t\t\t"+`<img class="page-img" src="../%s" width="%d" height="%d" alt="%s %d"/>`+"\n",
+			escapeAttr(rp.imgHref), rp.width, rp.height, escapeAttr(L.PageLabel), rp.number)
 	}
 
-	b.WriteString("\t\t</svg>\n")
+	if hasText {
+		sx := float64(rp.width) / rp.pdfW
+		sy := float64(rp.height) / rp.pdfH
+		b.WriteString("\t\t\t<div class=\"text-layer\">\n")
+		for _, blk := range rp.blocks {
+			var spans []string
+			for _, ln := range blk {
+				txt := sanitizeXMLText(ln.text)
+				if strings.TrimSpace(txt) == "" {
+					continue
+				}
+				x := ln.x0 * sx
+				if x < 0 {
+					x = 0
+				}
+				w := (ln.x1 - ln.x0) * sx
+				fontSize := ln.size * sy
+				if fontSize < 6 {
+					fontSize = math.Max((ln.y1-ln.y0)*sy, 8)
+				}
+				top := ln.y0 * sy
+				if ln.baseline > 0 {
+					top = ln.baseline*sy - 0.85*fontSize
+				}
+				if top < 0 {
+					top = 0
+				}
+				style := fmt.Sprintf("left:%.1fpx;top:%.1fpx;font-size:%.1fpx", x, top, fontSize)
+				if w > 1 {
+					if est := estimateSpanWidth(txt, fontSize); est > 0 {
+						scaleX := w / est
+						if scaleX < 0.65 {
+							scaleX = 0.65
+						} else if scaleX > 1.45 {
+							scaleX = 1.45
+						}
+						style += fmt.Sprintf(";transform:scaleX(%.3f)", scaleX)
+					}
+				}
+				spans = append(spans, fmt.Sprintf(`<span style="%s">%s</span>`, style, escapeText(txt)))
+			}
+			if len(spans) > 0 {
+				fmt.Fprintf(&b, "\t\t\t\t<p>%s</p>\n", strings.Join(spans, " "))
+			}
+		}
+		b.WriteString("\t\t\t</div>\n")
+	}
+
+	b.WriteString("\t\t</div>\n")
 	b.WriteString("\t</body>\n")
 	b.WriteString("</html>\n")
 	return b.String()
+}
+
+// estimateSpanWidth approximates the natural rendered width of s in a generic
+// sans-serif face so horizontal scaleX aligns the invisible HTML span closely
+// with the printed PDF line without distorting selection or hit-testing.
+func estimateSpanWidth(s string, fontSize float64) float64 {
+	var units float64
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			units += 0.28
+		case strings.ContainsRune("ilI1.,;:'!|()", r):
+			units += 0.28
+		case strings.ContainsRune("fjrt-/", r):
+			units += 0.38
+		case strings.ContainsRune("mwMW@", r):
+			units += 0.80
+		case unicode.IsUpper(r):
+			units += 0.66
+		default:
+			units += 0.54
+		}
+	}
+	return units * fontSize
 }
 
 // sanitizeXMLText strips control runes forbidden in XML 1.0 so EPUBCheck never
@@ -828,24 +918,32 @@ func readPDFPageBoxes(ctx context.Context, path, mutool string) ([]fxlPageBox, e
 				rot, _ = strconv.Atoi(rm[1])
 				rot = ((rot % 360) + 360) % 360
 			}
-			var dx, dy float64
+			var dx, dy, effW, effH float64
 			switch rot {
 			case 90:
 				dx = effective.y0 - media.y0
 				dy = effective.x0 - media.x0
+				effW = effective.y1 - effective.y0
+				effH = effective.x1 - effective.x0
 			case 180:
 				dx = media.x1 - effective.x1
 				dy = effective.y0 - media.y0
+				effW = effective.x1 - effective.x0
+				effH = effective.y1 - effective.y0
 			case 270:
 				dx = media.y1 - effective.y1
 				dy = media.x1 - effective.x1
+				effW = effective.y1 - effective.y0
+				effH = effective.x1 - effective.x0
 			default:
 				dx = effective.x0 - media.x0
 				dy = media.y1 - effective.y1
+				effW = effective.x1 - effective.x0
+				effH = effective.y1 - effective.y0
 			}
 			for _, pno := range pnos {
 				if pno >= 1 && pno <= totalPages {
-					boxes[pno-1] = fxlPageBox{dx: dx, dy: dy}
+					boxes[pno-1] = fxlPageBox{dx: dx, dy: dy, width: effW, height: effH}
 				}
 			}
 		}
@@ -853,28 +951,76 @@ func readPDFPageBoxes(ctx context.Context, path, mutool string) ([]fxlPageBox, e
 	return boxes, nil
 }
 
-// readPDFTextLines streams `mutool draw -q -b TrimBox -F stext` and returns a
-// map of 1-based page number -> fxlPageText with coordinates shifted into the
-// page's TrimBox origin.
+// reIllegalXMLRef matches numeric references to XML 1.0 illegal C0 control
+// characters (everything below 0x20 except tab, LF and CR).
+var reIllegalXMLRef = regexp.MustCompile(`&#(?:[xX]0*(?:[0-8bBcCeEfF]|1[0-9a-fA-F])|0*(?:[0-8]|1[124-9]|2[0-9]|3[01]));`)
+
+type fxlControlRefFilter struct {
+	r    io.Reader
+	out  []byte
+	held []byte
+	err  error
+}
+
+func (c *fxlControlRefFilter) Read(p []byte) (int, error) {
+	const maxRefLen = 16
+	for len(c.out) == 0 {
+		if c.err != nil {
+			return 0, c.err
+		}
+		buf := make([]byte, 64<<10)
+		n, err := c.r.Read(buf)
+		c.err = err
+		chunk := append(c.held, buf[:n]...)
+		c.held = nil
+		if amp := bytes.LastIndexByte(chunk, '&'); err == nil && amp >= 0 && amp > len(chunk)-maxRefLen && bytes.IndexByte(chunk[amp:], ';') < 0 {
+			c.held = append([]byte(nil), chunk[amp:]...)
+			chunk = chunk[:amp]
+		}
+		c.out = reIllegalXMLRef.ReplaceAll(chunk, nil)
+	}
+	n := copy(p, c.out)
+	c.out = c.out[n:]
+	return n, nil
+}
+
+// readPDFTextLines runs `mutool convert -F stext` (consistent across MuPDF 1.23
+// on Ubuntu 24.04 and newer MuPDF releases) and returns a map of 1-based page
+// number -> fxlPageText with lines grouped by <block> and shifted into the
+// page's TrimBox coordinate space.
 func readPDFTextLines(ctx context.Context, path, mutool string, boxes []fxlPageBox) (map[int]fxlPageText, error) {
-	cmd := exec.CommandContext(ctx, mutool, "draw", "-q", "-b", "TrimBox", "-F", "stext", path)
-	stdout, err := cmd.StdoutPipe()
+	tmpFile, err := os.CreateTemp("", "fxl-stext-*.xml")
 	if err != nil {
 		return nil, err
 	}
+	tmpPath := tmpFile.Name()
+	tmpFile.Close()
+	defer os.Remove(tmpPath)
+
+	cmd := exec.CommandContext(ctx, mutool, "convert", "-F", "stext", "-o", tmpPath, path)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
-	if err := cmd.Start(); err != nil {
-		return nil, err
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("mutool stext: %w (%s)", err, strings.TrimSpace(stderr.String()))
 	}
 
+	f, err := os.Open(tmpPath)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
 	result := make(map[int]fxlPageText, len(boxes))
-	dec := xml.NewDecoder(stdout)
+	dec := xml.NewDecoder(&fxlControlRefFilter{r: bufio.NewReaderSize(f, 1<<20)})
+	dec.Strict = false
+	pageSeq := 0
 	var curPage *fxlPageText
+	var curBlock []fxlTextLine
 	var curLine *fxlTextLine
+	var curLineFallbackText string
 	var curFontSize float64
 	var lineBuf strings.Builder
-	var curOffset fxlPageBox
+	var curBox fxlPageBox
 
 	for {
 		tok, derr := dec.Token()
@@ -882,41 +1028,44 @@ func readPDFTextLines(ctx context.Context, path, mutool string, boxes []fxlPageB
 			break
 		}
 		if derr != nil {
-			_ = cmd.Wait()
 			return nil, fmt.Errorf("parse stext xml: %w", derr)
 		}
 		switch el := tok.(type) {
 		case xml.StartElement:
 			switch el.Name.Local {
 			case "page":
-				pno := 0
+				pageSeq++
 				var pw, ph float64
 				for _, a := range el.Attr {
 					switch a.Name.Local {
-					case "id":
-						pno, _ = strconv.Atoi(strings.TrimPrefix(a.Value, "page"))
 					case "width":
 						pw, _ = strconv.ParseFloat(a.Value, 64)
 					case "height":
 						ph, _ = strconv.ParseFloat(a.Value, 64)
 					}
 				}
-				if pno >= 1 {
-					curPage = &fxlPageText{number: pno, width: pw, height: ph}
-					if pno <= len(boxes) {
-						curOffset = boxes[pno-1]
-					} else {
-						curOffset = fxlPageBox{}
-					}
+				if pageSeq <= len(boxes) {
+					curBox = boxes[pageSeq-1]
+				} else {
+					curBox = fxlPageBox{}
 				}
+				effW, effH := curBox.width, curBox.height
+				if effW <= 0 || effH <= 0 {
+					effW, effH = pw, ph
+				}
+				curPage = &fxlPageText{number: pageSeq, width: effW, height: effH}
+			case "block":
+				curBlock = nil
 			case "line":
 				if curPage == nil {
 					continue
 				}
 				curLine = &fxlTextLine{}
+				curLineFallbackText = ""
 				lineBuf.Reset()
 				for _, a := range el.Attr {
-					if a.Name.Local == "bbox" {
+					switch a.Name.Local {
+					case "bbox":
 						parts := strings.Fields(a.Value)
 						if len(parts) == 4 {
 							curLine.x0, _ = strconv.ParseFloat(parts[0], 64)
@@ -924,6 +1073,8 @@ func readPDFTextLines(ctx context.Context, path, mutool string, boxes []fxlPageB
 							curLine.x1, _ = strconv.ParseFloat(parts[2], 64)
 							curLine.y1, _ = strconv.ParseFloat(parts[3], 64)
 						}
+					case "text":
+						curLineFallbackText = a.Value
 					}
 				}
 			case "font":
@@ -960,23 +1111,31 @@ func readPDFTextLines(ctx context.Context, path, mutool string, boxes []fxlPageB
 			case "line":
 				if curPage != nil && curLine != nil {
 					txt := strings.TrimSpace(lineBuf.String())
+					if txt == "" {
+						txt = strings.TrimSpace(curLineFallbackText)
+					}
 					if txt != "" {
 						curLine.text = txt
-						curLine.x0 -= curOffset.dx
-						curLine.x1 -= curOffset.dx
-						curLine.y0 -= curOffset.dy
-						curLine.y1 -= curOffset.dy
+						curLine.x0 -= curBox.dx
+						curLine.x1 -= curBox.dx
+						curLine.y0 -= curBox.dy
+						curLine.y1 -= curBox.dy
 						if curLine.baseline > 0 {
-							curLine.baseline -= curOffset.dy
+							curLine.baseline -= curBox.dy
 						}
 						// Drop text entirely outside the TrimBox (e.g., printer slug/crop marks).
 						if curLine.x1 > 0 && curLine.x0 < curPage.width && curLine.y1 > 0 && curLine.y0 < curPage.height {
-							curPage.lines = append(curPage.lines, *curLine)
+							curBlock = append(curBlock, *curLine)
 							curPage.words += len(strings.Fields(txt))
 						}
 					}
 				}
 				curLine = nil
+			case "block":
+				if curPage != nil && len(curBlock) > 0 {
+					curPage.blocks = append(curPage.blocks, curBlock)
+				}
+				curBlock = nil
 			case "page":
 				if curPage != nil {
 					result[curPage.number] = *curPage
@@ -986,9 +1145,6 @@ func readPDFTextLines(ctx context.Context, path, mutool string, boxes []fxlPageB
 		}
 	}
 
-	if err := cmd.Wait(); err != nil {
-		return nil, fmt.Errorf("mutool stext: %w (%s)", err, strings.TrimSpace(stderr.String()))
-	}
 	return result, nil
 }
 
@@ -1050,7 +1206,7 @@ func renderFXLPages(ctx context.Context, pdfPath, mutool, workDir string, totalP
 				docHref:  fmt.Sprintf("text/page-%04d.xhtml", pno),
 				docID:    fmt.Sprintf("page-%04d", pno),
 				imgID:    fmt.Sprintf("img-page-%04d", pno),
-				lines:    pt.lines,
+				blocks:   pt.blocks,
 				pdfW:     pt.width,
 				pdfH:     pt.height,
 			})

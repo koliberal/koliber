@@ -74,6 +74,9 @@ const (
 	// The print pages the publisher keeps.
 	CodePDFTitlePagesKept     = "pdf_title_pages_kept"
 	CodePDFCopyrightPagesKept = "pdf_copyright_pages_kept"
+	// Fixed-layout PDF findings.
+	CodePDFNoPages           = "pdf_no_pages"
+	CodePDFFixedLayoutNoText = "pdf_fxl_no_text"
 )
 
 // TypeStyle is a face and size found in a print PDF and what it was read as,
@@ -93,6 +96,9 @@ type TypeStyle struct {
 func CheckSource(ctx context.Context, path string, meta Metadata, mutoolPath string, reading ReadOptions) (*ManuscriptReport, error) {
 	switch buildFormat(path) {
 	case FormatPDF:
+		if NormalizeLayout(reading.Layout) == LayoutFixed {
+			return checkPDFFixedLayout(ctx, path, mutoolPath)
+		}
 		book, err := readPDF(ctx, path, meta, mutoolPath, reading)
 		if err != nil {
 			return unreadablePDF(), nil

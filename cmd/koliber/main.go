@@ -106,6 +106,8 @@ Build flags:
                          pages and copyright page instead of making them from
                          the details
       --no-file-cover    leave out the cover picture the file itself carries
+      --layout <mode>    PDF layout: reflowable (default) or fixed (EPUB-FXL)
+      --dpi <n>          rasterization DPI for fixed-layout PDFs (default 150)
       --json             print the full report as JSON
 `)
 }
@@ -176,18 +178,23 @@ func cmdCheck(args []string) error {
 	var languages nameList
 	fs.Var(&languages, "language", "BCP-47 language tag, repeatable, the book's own first; default sq")
 	keep := fs.Bool("keep-print-pages", false, "keep the file's own title pages and copyright page")
+	layout := fs.String("layout", ebook.LayoutReflowable, "PDF layout: reflowable or fixed")
 	if err := fs.Parse(reorderArgs(args, boolFlags("json", "keep-print-pages"))); err != nil {
 		return err
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: koliber check <file.docx|file.pdf|file.mobi|file.azw3|file.epub>")
 	}
+	normLayout := ebook.NormalizeLayout(*layout)
+	if normLayout == "" {
+		return fmt.Errorf("--layout must be reflowable or fixed, got %q", *layout)
+	}
 
 	meta := ebook.Metadata{Title: *title, Publisher: *publisher, Languages: languages.orDefault("sq")}
 	for _, a := range authors {
 		meta.Contributors = append(meta.Contributors, ebook.Contributor{Name: a, Role: ebook.RoleAuthor})
 	}
-	report, err := ebook.CheckSource(context.Background(), fs.Arg(0), meta, "", ebook.ReadOptions{KeepPrintPages: *keep})
+	report, err := ebook.CheckSource(context.Background(), fs.Arg(0), meta, "", ebook.ReadOptions{KeepPrintPages: *keep, Layout: normLayout})
 	if err != nil {
 		return err
 	}
@@ -365,6 +372,8 @@ func cmdBuild(args []string) error {
 	noTypo := fs.Bool("no-typography", false, "leave punctuation as typed")
 	keep := fs.Bool("keep-print-pages", false, "keep the file's own title pages and copyright page")
 	noFileCover := fs.Bool("no-file-cover", false, "leave out the cover picture the file itself carries")
+	layout := fs.String("layout", ebook.LayoutReflowable, "PDF layout: reflowable or fixed")
+	dpi := fs.Int("dpi", 150, "rasterization DPI for fixed-layout PDFs (72-300)")
 	asJSON := fs.Bool("json", false, "print the full report as JSON")
 
 	if err := fs.Parse(reorderArgs(args, boolFlags("json", "no-typography", "keep-print-pages", "no-file-cover"))); err != nil {
@@ -372,6 +381,10 @@ func cmdBuild(args []string) error {
 	}
 	if fs.NArg() < 1 {
 		return fmt.Errorf("usage: koliber build <file.docx|file.pdf|file.mobi|file.azw3|file.epub> [flags]")
+	}
+	normLayout := ebook.NormalizeLayout(*layout)
+	if normLayout == "" {
+		return fmt.Errorf("--layout must be reflowable or fixed, got %q", *layout)
 	}
 	source := fs.Arg(0)
 	if *out == "" {
@@ -408,7 +421,7 @@ func cmdBuild(args []string) error {
 		OutputPath: *out,
 		WorkDir:    work,
 		Typography: !*noTypo,
-		Reading:    ebook.ReadOptions{KeepPrintPages: *keep, NoFileCover: *noFileCover},
+		Reading:    ebook.ReadOptions{KeepPrintPages: *keep, NoFileCover: *noFileCover, Layout: normLayout, FXLDPI: *dpi},
 		Now:        time.Now().UTC(),
 	})
 	if err != nil {

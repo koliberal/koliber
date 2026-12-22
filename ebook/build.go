@@ -67,6 +67,12 @@ type ReadOptions struct {
 	// program asked for no cover hands over a picture of the first page
 	// under that name.
 	NoFileCover bool
+	// Layout chooses between reflowable (default / LayoutReflowable) and
+	// pre-paginated fixed-layout (LayoutFixed) for PDF sources.
+	Layout string
+	// FXLDPI sets the rasterization DPI for LayoutFixed PDFs (default 150,
+	// clamped to 72..300 and bounded to 1800 px on the long edge).
+	FXLDPI int
 }
 
 // BuildResult is what a build produced.
@@ -141,6 +147,15 @@ func Build(ctx context.Context, req BuildRequest) (*BuildResult, error) {
 	}
 	if err := os.MkdirAll(req.WorkDir, 0o755); err != nil {
 		return nil, err
+	}
+
+	if buildFormat(req.SourcePath) == FormatPDF && NormalizeLayout(req.Reading.Layout) == LayoutFixed {
+		out, err := buildPDFFixedLayout(ctx, req, res)
+		if err != nil {
+			return nil, err
+		}
+		res = out
+		return finish(), nil
 	}
 
 	// Stage 1: the manuscript. A print PDF is read once, here, and the

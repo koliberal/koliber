@@ -23,6 +23,8 @@ type localeStrings struct {
 	Contents      string
 	Landmarks     string
 	Illustrations string
+	PageLabel     string
+	PageList      string
 
 	// Imprint labels.
 	PublishedBy    string
@@ -43,7 +45,8 @@ type localeStrings struct {
 	FirstPublishedBy string
 
 	// Accessibility.
-	AccessibilitySummary string
+	AccessibilitySummary    string
+	FXLAccessibilitySummary string
 
 	// Alt text for generated imagery.
 	CoverAlt string
@@ -69,6 +72,8 @@ func newLocale(language string) *localeStrings {
 			Contents:      "Përmbajtja",
 			Landmarks:     "Pikat e referimit",
 			Illustrations: "Lista e ilustrimeve",
+			PageLabel:     "Faqja",
+			PageList:      "Lista e faqeve",
 
 			PublishedBy:    "Botuar nga",
 			CopyrightLabel: "Të drejtat e autorit",
@@ -84,9 +89,10 @@ func newLocale(language string) *localeStrings {
 			FirstPublished:   "Botuar për herë të parë",
 			FirstPublishedBy: "Botuar për herë të parë nga",
 
-			AccessibilitySummary: "Ky botim ka strukturë semantike, navigim strukturor dhe rend leximi logjik.",
-			CoverAlt:             "Kopertina e librit",
-			BackToText:           "Kthehu te teksti",
+			AccessibilitySummary:    "Ky botim ka strukturë semantike, navigim strukturor dhe rend leximi logjik.",
+			FXLAccessibilitySummary: "Ky botim është me faqosje fikse (pre-paginated) me navigim sipas faqeve.",
+			CoverAlt:                "Kopertina e librit",
+			BackToText:              "Kthehu te teksti",
 
 			sectionTitles: map[string]string{
 				"halftitlepage":     "Gjysmëtitulli",
@@ -128,6 +134,8 @@ func newLocale(language string) *localeStrings {
 			Contents:      "Contents",
 			Landmarks:     "Landmarks",
 			Illustrations: "List of Illustrations",
+			PageLabel:     "Page",
+			PageList:      "Page List",
 
 			PublishedBy:    "Published by",
 			CopyrightLabel: "Copyright",
@@ -143,9 +151,10 @@ func newLocale(language string) *localeStrings {
 			FirstPublished:   "First published",
 			FirstPublishedBy: "First published by",
 
-			AccessibilitySummary: "This publication has semantic structure, structural navigation, and a logical reading order.",
-			CoverAlt:             "The book cover",
-			BackToText:           "Back to text",
+			AccessibilitySummary:    "This publication has semantic structure, structural navigation, and a logical reading order.",
+			FXLAccessibilitySummary: "This is a fixed-layout (pre-paginated) publication with page navigation.",
+			CoverAlt:                "The book cover",
+			BackToText:              "Back to text",
 
 			sectionTitles: map[string]string{
 				"halftitlepage":     "Half Title",
